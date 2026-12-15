@@ -4114,14 +4114,21 @@ pub fn history_add(line: &str) -> bool {
 pub static LINE_IN_HISTORY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Adds `line` to the history as it is (`print -s`).
+/// Adds `line` to the history as it is (`print -s`), stamped with the
+/// time it starts.
 pub fn history_push(line: &str) {
     with_shell(|s| {
         let mut h = s.history.lock().unwrap_or_else(|e| e.into_inner());
         h.push(line.to_string());
+        let mut t = s.history_times.lock().unwrap_or_else(|e| e.into_inner());
+        // Entries added by other paths carry no time; pad so a time is
+        // always the time of its own entry.
+        t.resize(h.len() - 1, None);
+        t.push(Some(crate::history::epoch_now()));
         let excess = h.len().saturating_sub(1000);
         if excess > 0 {
             h.drain(..excess);
+            t.drain(..excess);
         }
     });
 }

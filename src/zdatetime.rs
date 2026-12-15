@@ -247,6 +247,15 @@ pub fn ztrftime(fmt: &[u8], tm: &libc::tm, nsec: i64, bufsize: usize) -> Option<
     Some(out)
 }
 
+/// Local time for an epoch second as `YYYY-MM-DD HH:MM:SS`, the shape
+/// the history listing shows for an entry's start time.
+pub fn format_epoch(secs: i64) -> Option<String> {
+    let _env = TimeEnv::enter();
+    let tm = localtime(secs)?;
+    let bytes = format_time(b"%Y-%m-%d %H:%M:%S", &tm, 0)?;
+    String::from_utf8(bytes).ok()
+}
+
 /// `ztrftime` with the buffer sizes the strftime builtin tries: eight
 /// bytes per format byte, doubled up to three times.
 pub fn format_time(fmt: &[u8], tm: &libc::tm, nsec: i64) -> Option<Vec<u8>> {

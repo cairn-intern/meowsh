@@ -385,6 +385,72 @@ fn test_history_builtin() {
 }
 
 #[test]
+fn test_history_builtin_shows_timestamps() {
+    let home = TempDir::new().expect("tempdir for HOME");
+    // A history file with one extended entry (started at a known epoch)
+    // and one plain entry with no recorded time.
+    let histfile = home.path().join("saved_history");
+    fs::write(&histfile, ": 1700000000:5;echo fromfile\necho notime\n").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+        .env("HOME", home.path())
+        .env("TZ", "UTC")
+        .arg("-i")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn meowsh");
+
+    let mut stdin = child.stdin.take().expect("Failed to open stdin");
+    writeln!(stdin, "fc -R {}", histfile.display()).unwrap();
+    writeln!(stdin, "echo marker").unwrap();
+    writeln!(stdin, "history").unwrap();
+    writeln!(stdin, "exit").unwrap();
+    drop(stdin);
+
+    let output = child.wait_with_output().expect("Failed to wait for meowsh");
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+
+    // The entry read from the file shows its recorded start time (UTC).
+    let fromfile = stdout
+        .lines()
+        .find(|l| l.contains("echo fromfile"))
+        .expect("history lists the loaded entry");
+    assert!(
+        fromfile.contains("2023-11-14 22:13:20  echo fromfile"),
+        "line: {:?}",
+        fromfile
+    );
+    // The entry without a recorded time keeps a blank column, so the
+    // commands stay aligned: 5-wide number, 2 spaces, 19 blank columns,
+    // 2 spaces, then the command at a fixed offset.
+    let notime = stdout
+        .lines()
+        .find(|l| l.contains("echo notime"))
+        .expect("history lists the timeless entry");
+    assert_eq!(&notime[7..26], " ".repeat(19));
+    assert_eq!(&notime[28..], "echo notime");
+    assert_eq!(fromfile.find("echo fromfile"), notime.find("echo notime"));
+    // A command run in this session is stamped with the current time.
+    let marker = stdout
+        .lines()
+        .find(|l| l.contains("echo marker"))
+        .expect("history lists the session entry");
+    let stamp = &marker[7..26];
+    let b = stamp.as_bytes();
+    assert!(
+        b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b' ',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        }),
+        "stamp: {:?}",
+        stamp
+    );
+}
+
+#[test]
 fn test_recursive_globbing() {
     let home = TempDir::new().expect("tempdir for HOME");
     let mut child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
