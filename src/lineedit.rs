@@ -115,9 +115,7 @@ fn save_history_entry(path: &str, line: &str) {
     if path.is_empty() {
         return;
     }
-    let start = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let start = crate::history::epoch_now();
     if let Ok(a) = crate::history::append_timed(path, line, start) {
         RUNNING.with(|r| *r.borrow_mut() = Some((a, std::time::Instant::now())));
     }
@@ -141,9 +139,11 @@ fn run_zle() -> i32 {
     crate::zle::refresh::set_tty_fd(tty);
     let history_file = crate::shell::with_shell(|s| s.history_file.clone());
     if !history_file.is_empty() {
-        let entries = crate::history::read_own_file(&history_file);
+        let entries = crate::history::read_own_file_timed(&history_file);
+        let (times, entries): (Vec<Option<u64>>, Vec<String>) = entries.into_iter().unzip();
         crate::shell::with_shell(|s| {
-            *s.history.lock().unwrap_or_else(|e| e.into_inner()) = entries
+            *s.history.lock().unwrap_or_else(|e| e.into_inner()) = entries;
+            *s.history_times.lock().unwrap_or_else(|e| e.into_inner()) = times;
         });
     }
     let mut plain = crate::sys::LineReader::new(0);

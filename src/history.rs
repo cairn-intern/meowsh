@@ -273,18 +273,56 @@ fn no_event(n: i64) -> String {
     format!("no such event: {}", n)
 }
 
+/// A history entry with its start time: the command, and the epoch
+/// second it started at, where that is known.
+pub type TimedEntry = (Option<u64>, String);
+
+/// Seconds since the epoch, the form history start times are kept in.
+pub fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The timestamp a history listing shows for an entry: its start time
+/// in local time, or an empty string when the time is not known (an
+/// entry read from a history file that does not record times).
+pub fn stamp_column(when: Option<u64>) -> String {
+    when.and_then(|s| crate::zdatetime::format_epoch(s as i64))
+        .unwrap_or_default()
+}
+
 /// Writes `entries` in zsh's history file format (savehistfile): a
 /// newline inside an entry is backslash-newline, an entry ending in a
 /// backslash gets a space so it does not continue, and a leading `:` is
 /// escaped.
 pub fn write_zsh_file(path: &str, entries: &[String], append: bool) -> std::io::Result<()> {
+    let timed: Vec<TimedEntry> = entries.iter().map(|e| (None, e.clone())).collect();
+    write_zsh_file_timed(path, &timed, append)
+}
+
+/// Like `write_zsh_file`, but an entry with a known start time is
+/// written in zsh's extended format (`: start:0;command`), so the time
+/// survives the round trip. The elapsed time is not kept in memory, so
+/// it is written as 0; the live history file's own lines, appended as
+/// commands run, carry the real one.
+pub fn write_zsh_file_timed(
+    path: &str,
+    entries: &[TimedEntry],
+    append: bool,
+) -> std::io::Result<()> {
     use std::io::Write;
     let mut text = String::new();
-    for e in entries {
-        if e.starts_with(':') {
-            text.push('\\');
+    for (when, e) in entries {
+        match when {
+            Some(start) => text.push_str(&extended_line(*start, 0, e)),
+            None => {
+                if e.starts_with(':') {
+                    text.push('\\');
+                }
+                push_entry(&mut text, e);
+            }
         }
-        push_entry(&mut text, e);
     }
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -408,6 +446,15 @@ fn read_rustyline_text(text: &str) -> Vec<String> {
 /// first rewritten in zsh's (its entries have no times), and the old file
 /// kept beside it as `<path>.rustyline`.
 pub fn read_own_file(path: &str) -> Vec<String> {
+    read_own_file_timed(path)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// Like `read_own_file`, but each entry keeps the start time its line
+/// records, where it records one.
+pub fn read_own_file_timed(path: &str) -> Vec<TimedEntry> {
     use std::os::unix::fs::PermissionsExt;
     let old = std::fs::read(path)
         .ok()
@@ -422,15 +469,25 @@ pub fn read_own_file(path: &str) -> Vec<String> {
         if converted.is_err() {
             // Left as it was; nothing is appended in the other format.
             let _ = std::fs::remove_file(&tmp);
-            return entries;
+            return entries.into_iter().map(|e| (None, e)).collect();
         }
     }
-    read_zsh_file(path).unwrap_or_default()
+    read_zsh_file_timed(path).unwrap_or_default()
 }
 
 /// Reads a zsh history file (readhistline): backslash-newline continues
 /// an entry, and the space after a final backslash goes.
 pub fn read_zsh_file(path: &str) -> std::io::Result<Vec<String>> {
+    Ok(read_zsh_file_timed(path)?
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect())
+}
+
+/// Like `read_zsh_file`, but an entry from an extended history line
+/// (`: start:elapsed;command`) keeps its start time; any other entry
+/// has none.
+pub fn read_zsh_file_timed(path: &str) -> std::io::Result<Vec<TimedEntry>> {
     let data = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&data);
     let mut out = Vec::new();
@@ -449,18 +506,24 @@ pub fn read_zsh_file(path: &str) -> std::io::Result<Vec<String>> {
         }
         // Extended history: `: start:elapsed;command`.
         let entry = match cur.strip_prefix(": ") {
-            Some(rest) if rest.contains(';') => rest.split_once(';').unwrap().1.to_string(),
-            _ => cur
-                .strip_prefix('\\')
-                .filter(|r| r.starts_with(':'))
-                .unwrap_or(&cur)
-                .to_string(),
+            Some(rest) if rest.contains(';') => {
+                let (meta, cmd) = rest.split_once(';').unwrap();
+                let start = meta.split(':').next().and_then(|s| s.parse().ok());
+                (start, cmd.to_string())
+            }
+            _ => (
+                None,
+                cur.strip_prefix('\\')
+                    .filter(|r| r.starts_with(':'))
+                    .unwrap_or(&cur)
+                    .to_string(),
+            ),
         };
         out.push(entry);
         cur.clear();
     }
     if !cur.is_empty() {
-        out.push(cur);
+        out.push((None, cur));
     }
     Ok(out)
 }
@@ -511,6 +574,61 @@ mod tests {
             old
         );
         assert_eq!(read_own_file(&path), want);
+    }
+
+    #[test]
+    fn timed_entries_keep_their_start_times() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("h").to_string_lossy().to_string();
+        let entries: Vec<TimedEntry> = vec![
+            (Some(1_700_000_000), "echo one".to_string()),
+            (None, "echo two".to_string()),
+            (None, ": colon".to_string()),
+            (Some(42), "print 'a\nb'".to_string()),
+        ];
+        write_zsh_file_timed(&path, &entries, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            ": 1700000000:0;echo one\necho two\n\\: colon\n: 42:0;print 'a\\\nb'\n"
+        );
+        assert_eq!(read_zsh_file_timed(&path).unwrap(), entries);
+        assert_eq!(
+            read_zsh_file(&path).unwrap(),
+            ["echo one", "echo two", ": colon", "print 'a\nb'"]
+        );
+        assert_eq!(read_own_file_timed(&path), entries);
+    }
+
+    #[test]
+    fn plain_and_rustyline_entries_have_no_times() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("h").to_string_lossy().to_string();
+        std::fs::write(&path, "ls -l\n: 9:9;echo timed\necho plain\n").unwrap();
+        assert_eq!(
+            read_own_file_timed(&path),
+            [
+                (None, "ls -l".to_string()),
+                (Some(9), "echo timed".to_string()),
+                (None, "echo plain".to_string()),
+            ]
+        );
+        let old = dir.path().join("old").to_string_lossy().to_string();
+        std::fs::write(&old, "#V2\nls -l\n").unwrap();
+        assert_eq!(read_own_file_timed(&old), [(None, "ls -l".to_string())]);
+    }
+
+    #[test]
+    fn stamp_column_is_fixed_width_or_empty() {
+        let _g = crate::zsh_test_guard();
+        assert_eq!(stamp_column(None), "");
+        let s = stamp_column(Some(0));
+        assert_eq!(s.len(), 19);
+        let b = s.as_bytes();
+        assert_eq!(b[4], b'-');
+        assert_eq!(b[7], b'-');
+        assert_eq!(b[10], b' ');
+        assert_eq!(b[13], b':');
+        assert_eq!(b[16], b':');
     }
 
     #[test]

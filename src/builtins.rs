@@ -2610,10 +2610,26 @@ fn builtin_echo(words: &[String]) -> i32 {
 }
 
 fn builtin_history() -> i32 {
-    let lines = with_shell(|s| s.history.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let (lines, times) = with_shell(|s| {
+        let lines = s.history.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let times = s
+            .history_times
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (lines, times)
+    });
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
-        text.push_str(&format!("{:5}  {}\n", i + 1, line));
+        // The timestamp column is fixed width, blank where the entry's
+        // start time is not known, so the commands stay aligned.
+        let when = times.get(i).copied().flatten();
+        text.push_str(&format!(
+            "{:5}  {:19}  {}\n",
+            i + 1,
+            crate::history::stamp_column(when),
+            line
+        ));
     }
     out(&text);
     0
@@ -4707,9 +4723,33 @@ fn builtin_fc(words: &[String]) -> i32 {
         }
         i += 1;
     }
-    let history = || with_shell(|s| s.history.lock().unwrap_or_else(|e| e.into_inner()).clone());
-    let set_history =
-        |h: Vec<String>| with_shell(|s| *s.history.lock().unwrap_or_else(|e| e.into_inner()) = h);
+    // The history as (start time, command) pairs, so fc's reads, writes
+    // and the history stack carry the times along with the commands.
+    let history = || {
+        with_shell(|s| {
+            let h = s.history.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let t = s
+                .history_times
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            h.into_iter()
+                .enumerate()
+                .map(|(i, e)| (t.get(i).copied().flatten(), e))
+                .collect::<Vec<crate::history::TimedEntry>>()
+        })
+    };
+    let set_history = |pairs: Vec<crate::history::TimedEntry>| {
+        with_shell(|s| {
+            let (mut times, mut cmds) = (Vec::new(), Vec::new());
+            for (w, e) in pairs {
+                times.push(w);
+                cmds.push(e);
+            }
+            *s.history.lock().unwrap_or_else(|e| e.into_inner()) = cmds;
+            *s.history_times.lock().unwrap_or_else(|e| e.into_inner()) = times;
+        })
+    };
     // fc -p [file [histsize [savehist]]]: a new history, the old one kept
     // on a stack for fc -P; the sizes must be integers.
     if push {
@@ -4728,7 +4768,7 @@ fn builtin_fc(words: &[String]) -> i32 {
         set_history(Vec::new());
         if let Some(f) = range.first() {
             crate::shell::var_set("HISTFILE", f, false);
-            if let Ok(h) = crate::history::read_zsh_file(f) {
+            if let Ok(h) = crate::history::read_zsh_file_timed(f) {
                 set_history(h);
             }
         }
@@ -4763,7 +4803,7 @@ fn builtin_fc(words: &[String]) -> i32 {
         };
         if read {
             if !push {
-                if let Ok(h) = crate::history::read_zsh_file(&file) {
+                if let Ok(h) = crate::history::read_zsh_file_timed(&file) {
                     let mut cur = history();
                     cur.extend(h);
                     set_history(cur);
@@ -4776,7 +4816,7 @@ fn builtin_fc(words: &[String]) -> i32 {
         if crate::shell::with_err_ctx(|e| e.interactive) && current_in_history() {
             entries.pop();
         }
-        if crate::history::write_zsh_file(&file, &entries, append).is_err() {
+        if crate::history::write_zsh_file_timed(&file, &entries, append).is_err() {
             builtin_err("fc", &format!("can't write history file {}", file));
             return 1;
         }
@@ -5569,7 +5609,7 @@ fn builtin_add_zsh_hook(words: &[String]) -> i32 {
 // zsh `print`: echo-style escapes unless -r; -n no newline, -l one
 // argument per line, -N NUL-separated, -P prompt escapes, -u fd.
 // `fc -p`: the histories (and $HISTFILE) set aside, for `fc -P`.
-static HIST_STACK: std::sync::Mutex<Vec<(Vec<String>, Option<String>)>> =
+static HIST_STACK: std::sync::Mutex<Vec<(Vec<crate::history::TimedEntry>, Option<String>)>> =
     std::sync::Mutex::new(Vec::new());
 
 // Whether the command running now was added to the history (it is not

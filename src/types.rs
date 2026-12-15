@@ -93,6 +93,12 @@ pub struct Shell {
     pub pos_params: Vec<String>,
     pub jobs: Mutex<Vec<Job>>,
     pub history: Mutex<Vec<String>>,
+    // When each history entry started, in epoch seconds, entry for
+    // entry with `history`; None where the time is not known (an entry
+    // read from a history file that does not record times, or one added
+    // by a path that does not stamp). Kept the same length as `history`
+    // by the paths that own it; readers tolerate a shorter vec.
+    pub history_times: Mutex<Vec<Option<u64>>>,
     pub next_job_id: Mutex<i32>,
     pub ps1: String,
     pub ps2: String,
@@ -177,6 +183,7 @@ impl Shell {
             pos_params: Vec::new(),
             jobs: Mutex::new(Vec::new()),
             history: Mutex::new(Vec::new()),
+            history_times: Mutex::new(Vec::new()),
             next_job_id: Mutex::new(1),
             ps1: String::new(),
             ps2: String::from("> "),
