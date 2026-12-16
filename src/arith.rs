@@ -406,7 +406,7 @@ struct P {
     // Live recursion depth of unary(), which every nested parenthesis,
     // unary operator and function argument passes through. Unbounded,
     // a few thousand nested parentheses overflow the stack and abort
-    // the shell; zsh refuses deeply nested expressions too.
+    // the shell.
     depth: usize,
 }
 
