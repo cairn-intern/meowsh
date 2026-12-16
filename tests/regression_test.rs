@@ -158,7 +158,11 @@ fn self_referential_e_flag_expansion_is_an_error_not_a_crash() {
     let o = sh("a='${(e)a}'; echo ${(e)a}");
     assert_eq!(o.signal, None, "stderr: {}", o.stderr);
     assert_ne!(o.status, Some(0));
-    assert!(o.stderr.contains("nested too deeply"), "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 #[test]
