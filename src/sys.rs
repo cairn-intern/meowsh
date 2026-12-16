@@ -57,12 +57,37 @@ pub fn set_cloexec(fd: i32) {
 /// A pipe whose ends are close-on-exec.
 pub fn pipe_cloexec() -> io::Result<(i32, i32)> {
     let mut fds = [0; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+    // pipe2 sets close-on-exec atomically; pipe then fcntl leaves a
+    // window where a concurrent fork+exec (a trap or completion running
+    // a command) inherits the raw ends.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((fds[0], fds[1]))
     }
-    set_cloexec(fds[0]);
-    set_cloexec(fds[1]);
-    Ok((fds[0], fds[1]))
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        set_cloexec(fds[0]);
+        set_cloexec(fds[1]);
+        Ok((fds[0], fds[1]))
+    }
 }
 
 pub fn close(fd: i32) {
@@ -191,6 +216,11 @@ pub fn temp_file_with(data: &[u8]) -> io::Result<i32> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // The fd backs a here-document or here-string: callers dup it onto a
+    // descriptor for the command (dup2 clears close-on-exec there), but
+    // held in the shell (for example by `exec 3<<EOF`) it must not leak
+    // into every later child.
+    set_cloexec(fd);
     unsafe {
         libc::unlink(buf.as_ptr() as *const libc::c_char);
     }
@@ -850,13 +880,47 @@ pub fn hostname() -> String {
 /// Four bytes from the system's random source.
 pub fn random_u32() -> u32 {
     let mut b = [0u8; 4];
-    // SAFETY: b is valid for four bytes.
     #[cfg(target_os = "linux")]
-    unsafe {
-        libc::getrandom(b.as_mut_ptr().cast(), 4, 0);
+    {
+        // getrandom may return short counts or EINTR, and its result is
+        // $SRANDOM's whole entropy: loop until the buffer is full rather
+        // than silently returning zeros when the call fails (a seccomp
+        // sandbox, for one, makes it fail with ENOSYS).
+        let mut filled = 0;
+        while filled < b.len() {
+            // SAFETY: the slice from `filled` on is valid writable memory.
+            let n =
+                unsafe { libc::getrandom(b[filled..].as_mut_ptr().cast(), b.len() - filled, 0) };
+            if n > 0 {
+                filled += n as usize;
+            } else if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if filled < b.len() {
+            // Fall back to /dev/urandom, and only if that fails too mix
+            // the clock and pid in: never return the all-zero buffer a
+            // failed getrandom leaves behind.
+            use std::io::Read;
+            let from_urandom = std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut b[filled..]))
+                .is_ok();
+            if !from_urandom {
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0)
+                    ^ (u64::from(std::process::id()) << 32)
+                    ^ 0x9e37_79b9_7f4a_7c15;
+                b = (seed as u32).to_ne_bytes();
+            }
+        }
     }
     #[cfg(not(target_os = "linux"))]
     unsafe {
+        // SAFETY: b is valid for four bytes.
         libc::arc4random_buf(b.as_mut_ptr().cast(), 4);
     }
     u32::from_ne_bytes(b)

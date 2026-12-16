@@ -86,6 +86,28 @@ fn arithmetic_overflow_does_not_crash() {
 }
 
 #[test]
+fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
+    let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("invalid numerical argument"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn sysread_rejects_an_fd_that_overflows_i32() {
+    let o = sh("zmodload zsh/system; sysread -i 4294967297 -s 1 x; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("integer expected"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
 fn arithmetic_division_by_zero_is_an_error() {
     let o = sh("echo $((1 / 0)); echo after");
     assert_eq!(o.signal, None);
