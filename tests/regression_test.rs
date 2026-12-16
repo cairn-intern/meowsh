@@ -1172,3 +1172,38 @@ fn c_locale_length_and_subscripts_count_bytes() {
     );
     assert_eq!(o.stdout, "7\nE2 AD 90 EF B8 8F \n⭐\n3 ⭐\n7\n");
 }
+
+// Round 2 hardening: `**` components multiplied directory walks.
+
+#[test]
+fn many_recursive_glob_segments_stay_fast_and_unique() {
+    let dir = TempDir::new().expect("tempdir");
+    // Branching 2, depth 6: 127 directories, one file at the bottom of
+    // each branch path. Twenty `**` segments over this tree took over
+    // 30 s before the fix and about half a second after it.
+    fn build(base: &std::path::Path, depth: usize) {
+        if depth == 0 {
+            std::fs::write(base.join("f"), "x").expect("write f");
+            return;
+        }
+        for name in ["a", "b"] {
+            let q = base.join(name);
+            std::fs::create_dir(&q).expect("mkdir");
+            build(&q, depth - 1);
+        }
+    }
+    build(dir.path(), 6);
+    let pat = std::iter::repeat_n("**", 20).collect::<Vec<_>>().join("/");
+    let script = format!("echo {}/f | wc -w; echo {}/f", pat, pat);
+    let o = run(&["-c", &script], "", Some(dir.path()));
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    let mut lines = o.stdout.lines();
+    assert_eq!(lines.next(), Some("64"), "stdout: {}", o.stdout);
+    // Each file appears exactly once in the second expansion.
+    let files: Vec<&str> = lines.flat_map(|l| l.split_whitespace()).collect();
+    assert_eq!(files.len(), 64, "stdout: {}", o.stdout);
+    let mut sorted = files.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 64, "duplicates in: {}", o.stdout);
+}
