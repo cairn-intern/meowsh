@@ -37,23 +37,16 @@ fn bound_name(listener: &UnixListener, given: &[u8]) -> Vec<u8> {
     given.to_vec()
 }
 
-fn atoi(s: &str) -> i32 {
-    let s = s.trim_start();
-    let (neg, digits) = match s.strip_prefix('-') {
-        Some(d) => (true, d),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
-    };
-    let n = digits
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .fold(0i32, |n, b| {
-            n.wrapping_mul(10).wrapping_add(i32::from(b - b'0'))
-        });
-    if neg {
-        n.wrapping_neg()
-    } else {
-        n
+/// A file descriptor argument, parsed strictly: the whole string must
+/// be a non-negative decimal in i32 range. atoi's habits are not safe
+/// here: `-s garbage` used to mean fd 0 and shut down the write side of
+/// the shell's own standard input, and `-a 12junk` silently meant 12.
+fn parse_fd(s: &str) -> Option<i32> {
+    let t = s.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
+    t.parse::<i32>().ok()
 }
 
 fn code(e: &std::io::Error) -> i32 {
@@ -114,7 +107,11 @@ pub fn builtin_zsocket(words: &[String]) -> i32 {
     let verbose = ops.isset('v');
     let mut target = 0;
     if let Some(d) = ops.arg('d') {
-        target = atoi(d);
+        let Some(t) = parse_fd(d) else {
+            builtin_err(nam, &format!("{} is an invalid argument to -d", d));
+            return 1;
+        };
+        target = t;
         if target == 0 {
             builtin_err(nam, &format!("{} is an invalid argument to -d", d));
             return 1;
@@ -174,7 +171,10 @@ pub fn builtin_zsocket(words: &[String]) -> i32 {
             builtin_err(nam, "-a requires an argument");
             return 1;
         };
-        let lfd = atoi(arg);
+        let Some(lfd) = parse_fd(arg) else {
+            builtin_err(nam, "invalid numerical argument");
+            return 1;
+        };
         if lfd == 0 {
             builtin_err(nam, "invalid numerical argument");
             return 1;
@@ -235,7 +235,11 @@ pub fn builtin_zsocket(words: &[String]) -> i32 {
             builtin_err(nam, "-s requires an argument");
             return 1;
         };
-        if let Err(e) = sys::shutdown_write(atoi(arg)) {
+        let Some(fd) = parse_fd(arg) else {
+            builtin_err(nam, "invalid numerical argument");
+            return 1;
+        };
+        if let Err(e) = sys::shutdown_write(fd) {
             shell_err(&format!("shutdown failed: {}", errmsg(e)));
         }
         return 0;

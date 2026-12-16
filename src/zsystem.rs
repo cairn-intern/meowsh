@@ -272,12 +272,30 @@ fn getposint(instr: &str, nam: &str) -> Option<i32> {
         Some(b'+') => (false, &s[1..]),
         _ => (false, s),
     };
-    let ret = if digits.bytes().all(|b| b.is_ascii_digit()) {
-        let n = digits.bytes().fold(0i64, |n, b| {
-            n.wrapping_mul(10).wrapping_add(i64::from(b - b'0'))
-        });
-        let n = if neg { n.wrapping_neg() } else { n };
-        Some(n as i32)
+    let ret = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        // Checked accumulation with the i32 range enforced: the old
+        // fold wrapped silently, so 4294967297 came back as fd 1 and a
+        // long enough digit string wrapped to whatever it liked.
+        let mut n: i64 = 0;
+        let mut ok = true;
+        for b in digits.bytes() {
+            match n
+                .checked_mul(10)
+                .and_then(|m| m.checked_add(i64::from(b - b'0')))
+            {
+                Some(m) => n = m,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && n <= i64::from(i32::MAX) {
+            let n = if neg { -n } else { n };
+            Some(n as i32)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -434,9 +452,12 @@ pub fn builtin_sysread(words: &[String]) -> i32 {
         let Some(to) = matheval(t) else {
             return 1;
         };
+        // Milliseconds for poll, clamped: the old cast and wrapping
+        // multiply could turn a large or negative timeout into -1,
+        // which is poll's wait-forever value.
         let to_int = match to {
-            Num::F(d) => (1000.0 * d) as i32,
-            Num::I(l) => (l as i32).wrapping_mul(1000),
+            Num::F(d) => (1000.0 * d).clamp(0.0, i32::MAX as f64) as i32,
+            Num::I(l) => (l.saturating_mul(1000)).clamp(0, i32::MAX as i64) as i32,
         };
         let mut poll_fd = libc::pollfd {
             fd: infd,
@@ -866,7 +887,15 @@ fn bin_zsystem_flock(nam: &str, args: &[String]) -> i32 {
         let Some(fd) = matheval(file) else {
             return 1;
         };
-        let fd = fd.as_int() as i32;
+        let fd = fd.as_int();
+        if fd < 0 || fd > i64::from(i32::MAX) {
+            builtin_err(
+                nam,
+                &format!("flock: file descriptor {} not in use for locking", fd),
+            );
+            return 1;
+        }
+        let fd = fd as i32;
         if zcloselockfd(fd) < 0 {
             builtin_err(
                 nam,

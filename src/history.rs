@@ -324,6 +324,21 @@ pub fn write_zsh_file_timed(
             }
         }
     }
+    // A history file holds everything the user typed, including secrets
+    // pasted at a prompt: create it owner-only, like open_locked does,
+    // instead of leaving its permissions to the umask.
+    #[cfg(unix)]
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(append)
+            .truncate(!append)
+            .mode(0o600)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -552,6 +567,16 @@ mod tests {
             read_own_file(&path),
             ["sleep 3", "print 'a\nb'", ": other; x\\"]
         );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn written_history_file_is_created_owner_only() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("h").to_string_lossy().to_string();
+        write_zsh_file(&path, &["ls -l".to_string()], false).unwrap();
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

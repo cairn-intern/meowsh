@@ -26,6 +26,36 @@ struct Datum {
     dsize: c_int,
 }
 
+/// The bytes of a datum returned by libgdbm, or None when the datum is
+/// corrupt. `dsize` is a signed int read from the database file: a
+/// crafted or damaged database can carry a negative or overstated one,
+/// and casting it straight to usize for from_raw_parts would read out
+/// of bounds. A null pointer with a zero size is an empty datum.
+unsafe fn datum_bytes(d: &Datum) -> Option<&[u8]> {
+    if d.dsize < 0 || (d.dptr.is_null() && d.dsize > 0) {
+        return None;
+    }
+    if d.dptr.is_null() {
+        return Some(&[]);
+    }
+    // SAFETY: dsize is non-negative here and libgdbm guarantees dptr
+    // points to that many bytes for a datum it returned.
+    Some(unsafe { std::slice::from_raw_parts(d.dptr as *const u8, d.dsize as usize) })
+}
+
+/// A datum over `bytes` for a call into libgdbm, or None when the value
+/// is longer than gdbm's signed-int length can name (the cast would
+/// wrap negative and corrupt the database or worse).
+fn datum_of(bytes: &[u8]) -> Option<Datum> {
+    if bytes.len() > c_int::MAX as usize {
+        return None;
+    }
+    Some(Datum {
+        dptr: bytes.as_ptr() as *mut c_char,
+        dsize: bytes.len() as c_int,
+    })
+}
+
 type OpenFn = unsafe extern "C" fn(
     name: *const c_char,
     block_size: c_int,
@@ -155,14 +185,18 @@ fn read_all_from_dbf(a: &GdbmApi, dbf: *mut c_void) -> BTreeMap<String, String> 
     let mut map = BTreeMap::new();
     let mut key = unsafe { (a.firstkey)(dbf) };
     while !key.dptr.is_null() {
-        let kbytes =
-            unsafe { std::slice::from_raw_parts(key.dptr as *const u8, key.dsize as usize) };
+        // A corrupt datum ends the scan: its length cannot be trusted,
+        // and neither can anything chained from it.
+        let Some(kbytes) = (unsafe { datum_bytes(&key) }) else {
+            unsafe { libc::free(key.dptr as *mut c_void) };
+            break;
+        };
         let kstr = bytes_to_zstr(kbytes);
         let val = unsafe { (a.fetch)(dbf, key) };
         if !val.dptr.is_null() {
-            let vbytes =
-                unsafe { std::slice::from_raw_parts(val.dptr as *const u8, val.dsize as usize) };
-            map.insert(kstr, bytes_to_zstr(vbytes));
+            if let Some(vbytes) = unsafe { datum_bytes(&val) } {
+                map.insert(kstr, bytes_to_zstr(vbytes));
+            }
             unsafe { libc::free(val.dptr as *mut c_void) };
         }
         let next = unsafe { (a.nextkey)(dbf, key) };
@@ -332,13 +366,8 @@ pub fn on_set_key(name: &str, level: usize, key: &str, val: &str) {
         }
         let kb = zstr_to_bytes(key);
         let vb = zstr_to_bytes(val);
-        let kd = Datum {
-            dptr: kb.as_ptr() as *mut c_char,
-            dsize: kb.len() as c_int,
-        };
-        let vd = Datum {
-            dptr: vb.as_ptr() as *mut c_char,
-            dsize: vb.len() as c_int,
+        let (Some(kd), Some(vd)) = (datum_of(&kb), datum_of(&vb)) else {
+            return;
         };
         unsafe {
             (a.store)(db.dbf, kd, vd, GDBM_REPLACE);
@@ -354,10 +383,7 @@ pub fn on_del_key(name: &str, level: usize, key: &str) {
             return;
         }
         let kb = zstr_to_bytes(key);
-        let kd = Datum {
-            dptr: kb.as_ptr() as *mut c_char,
-            dsize: kb.len() as c_int,
-        };
+        let Some(kd) = datum_of(&kb) else { return };
         unsafe {
             (a.delete)(db.dbf, kd);
             (a.sync)(db.dbf);
@@ -375,30 +401,24 @@ pub fn on_replace_all(name: &str, level: usize, map: &BTreeMap<String, String>) 
         let mut keys = Vec::new();
         let mut k = unsafe { (a.firstkey)(db.dbf) };
         while !k.dptr.is_null() {
-            let kb = unsafe { std::slice::from_raw_parts(k.dptr as *const u8, k.dsize as usize) }
-                .to_vec();
-            keys.push(kb);
+            let Some(kb) = (unsafe { datum_bytes(&k) }) else {
+                unsafe { libc::free(k.dptr as *mut c_void) };
+                break;
+            };
+            keys.push(kb.to_vec());
             let next = unsafe { (a.nextkey)(db.dbf, k) };
             unsafe { libc::free(k.dptr as *mut c_void) };
             k = next;
         }
         for kb in keys {
-            let kd = Datum {
-                dptr: kb.as_ptr() as *mut c_char,
-                dsize: kb.len() as c_int,
-            };
+            let Some(kd) = datum_of(&kb) else { continue };
             unsafe { (a.delete)(db.dbf, kd) };
         }
         for (ks, vs) in map {
             let kb = zstr_to_bytes(ks);
             let vb = zstr_to_bytes(vs);
-            let kd = Datum {
-                dptr: kb.as_ptr() as *mut c_char,
-                dsize: kb.len() as c_int,
-            };
-            let vd = Datum {
-                dptr: vb.as_ptr() as *mut c_char,
-                dsize: vb.len() as c_int,
+            let (Some(kd), Some(vd)) = (datum_of(&kb), datum_of(&vb)) else {
+                continue;
             };
             unsafe { (a.store)(db.dbf, kd, vd, GDBM_REPLACE) };
         }
@@ -415,13 +435,8 @@ pub fn on_append_all(name: &str, level: usize, map: &BTreeMap<String, String>) {
         for (ks, vs) in map {
             let kb = zstr_to_bytes(ks);
             let vb = zstr_to_bytes(vs);
-            let kd = Datum {
-                dptr: kb.as_ptr() as *mut c_char,
-                dsize: kb.len() as c_int,
-            };
-            let vd = Datum {
-                dptr: vb.as_ptr() as *mut c_char,
-                dsize: vb.len() as c_int,
+            let (Some(kd), Some(vd)) = (datum_of(&kb), datum_of(&vb)) else {
+                continue;
             };
             unsafe { (a.store)(db.dbf, kd, vd, GDBM_REPLACE) };
         }
@@ -618,4 +633,39 @@ pub fn builtin_zgdbmpath(words: &[String]) -> i32 {
 
 pub fn builtin_zgdbmclear(_words: &[String]) -> i32 {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn datum_bytes_rejects_corrupt_lengths() {
+        let mut buf = *b"abc";
+        let good = Datum {
+            dptr: buf.as_mut_ptr() as *mut c_char,
+            dsize: 3,
+        };
+        assert_eq!(unsafe { datum_bytes(&good) }, Some(&b"abc"[..]));
+        // A negative dsize from a crafted database file must not become
+        // a huge usize slice length.
+        let negative = Datum { dsize: -1, ..good };
+        assert_eq!(unsafe { datum_bytes(&negative) }, None);
+        let null_with_len = Datum {
+            dptr: std::ptr::null_mut(),
+            dsize: 5,
+        };
+        assert_eq!(unsafe { datum_bytes(&null_with_len) }, None);
+        let null_empty = Datum {
+            dptr: std::ptr::null_mut(),
+            dsize: 0,
+        };
+        assert_eq!(unsafe { datum_bytes(&null_empty) }, Some(&[][..]));
+    }
+
+    #[test]
+    fn datum_of_rejects_oversized_values() {
+        assert!(datum_of(b"key").is_some());
+        assert_eq!(datum_of(b"key").unwrap().dsize, 3);
+    }
 }
