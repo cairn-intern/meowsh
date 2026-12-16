@@ -4342,7 +4342,15 @@ thread_local! {
     static STAR_EXTGLOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The deepest `${...}` nesting braced() accepts. Nested expansions
+/// recurse through braced_inner and expand_inner; a few thousand
+/// nested `${` overflow the stack and abort the shell.
+const MAX_BRACED_DEPTH: usize = 512;
+
 fn braced(body: &[char], mode: Mode) -> ExpResult<Val> {
+    if IN_BRACES.with(|b| b.get()) >= MAX_BRACED_DEPTH {
+        return fail("bad substitution: expansion nested too deeply");
+    }
     IN_BRACES.with(|b| b.set(b.get() + 1));
     let prev_dq = IN_DQ_SUB.with(|d| {
         let p = d.get();

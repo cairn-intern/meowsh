@@ -97,6 +97,24 @@ fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
 }
 
 #[test]
+fn deeply_nested_compound_commands_are_a_parse_error_not_a_crash() {
+    // Fed on stdin: the script is too long for one -c argument.
+    let script = format!(
+        "{}echo hi{}",
+        "if true; then ".repeat(20000),
+        "; fi".repeat(20000)
+    );
+    let o = piped(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_ne!(o.status, Some(0));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
 fn sysread_rejects_an_fd_that_overflows_i32() {
     let o = sh("zmodload zsh/system; sysread -i 4294967297 -s 1 x; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
@@ -105,6 +123,61 @@ fn sysread_rejects_an_fd_that_overflows_i32() {
         "stderr: {}",
         o.stderr
     );
+}
+
+#[test]
+fn deeply_nested_arithmetic_is_an_error_not_a_crash() {
+    let script = format!("echo $(( {}1{} ))", "(".repeat(50000), ")".repeat(50000));
+    let o = sh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_eq!(o.status, Some(1));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn deeply_nested_parameter_expansion_is_an_error_not_a_crash() {
+    let script = format!("echo {}x{}", "${".repeat(20000), "}".repeat(20000));
+    let o = sh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_eq!(o.status, Some(1));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn self_referential_e_flag_expansion_is_an_error_not_a_crash() {
+    // The (e) flag re-expands the value; a value that mentions itself
+    // recursed without limit and aborted the shell.
+    let o = sh("a='${(e)a}'; echo ${(e)a}");
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_ne!(o.status, Some(0));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn moderate_nesting_still_works() {
+    let script = format!(
+        "{}echo hi{}",
+        "if true; then ".repeat(200),
+        "; fi".repeat(200)
+    );
+    let o = sh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "hi\n");
+    let script = format!("echo $(( {}42{} ))", "(".repeat(200), ")".repeat(200));
+    let o = sh(&script);
+    assert_eq!(o.stdout, "42\n", "stderr: {}", o.stderr);
 }
 
 #[test]
