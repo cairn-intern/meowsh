@@ -53,7 +53,8 @@ enum Node {
 const MAX_PATTERN_DEPTH: usize = 512;
 
 thread_local! {
-    // Depth of (#b) capture recursion (capture / capture_seq).
+    // Depth of (#b) capture recursion through nested groups and
+    // alternatives; flat sequences are walked iteratively.
     static CAPTURE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -854,9 +855,8 @@ impl Matcher<'_> {
     }
 
     // After a match, finds how `node` covers s[p..e], greedily, and
-    // records (#b) group spans. Depth is capped: a flat pattern with
-    // thousands of items recursed one frame per item here and could
-    // overflow the stack on a matching string.
+    // records (#b) group spans. Depth is capped for nested groups and
+    // alternatives; flat sequences are walked iteratively.
     fn capture(&self, node: &Node, p: usize, e: usize, caps: &mut Caps) -> bool {
         let depth = CAPTURE_DEPTH.with(|d| {
             let v = d.get() + 1;
@@ -917,23 +917,39 @@ impl Matcher<'_> {
         }
         let span = e - p;
         if span > 8192 {
-            let mids: Vec<usize> = self
-                .step(inner, &States::from([(p, 0)]))
-                .keys()
-                .copied()
-                .collect();
-            let rest = Node::Repeat(
-                Box::new(inner.clone()),
-                min.saturating_sub(1),
-                max.map(|m| m - 1),
-            );
-            for &mid in mids.iter().rev() {
-                if mid > p && mid <= e && self.reaches(&rest, mid, e) {
-                    self.capture(inner, p, mid, caps);
-                    return self.capture(&rest, mid, e, caps);
+            let mut cur_p = p;
+            let mut cur_min = min;
+            let mut cur_max = max;
+            loop {
+                if cur_p == e && cur_min == 0 {
+                    return true;
                 }
+                if cur_max == Some(0) {
+                    return false;
+                }
+                let mids: Vec<usize> = self
+                    .step(inner, &States::from([(cur_p, 0)]))
+                    .keys()
+                    .copied()
+                    .collect();
+                let rest = Node::Repeat(
+                    Box::new(inner.clone()),
+                    cur_min.saturating_sub(1),
+                    cur_max.map(|m| m - 1),
+                );
+                let Some(mid) = mids
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&mid| mid > cur_p && mid <= e && self.reaches(&rest, mid, e))
+                else {
+                    return cur_p == e && cur_min == 0;
+                };
+                self.capture(inner, cur_p, mid, caps);
+                cur_p = mid;
+                cur_min = cur_min.saturating_sub(1);
+                cur_max = cur_max.map(|m| m - 1);
             }
-            return p == e && min == 0;
         }
         // step_from[pos - p]: the positions one repetition can reach
         // from pos, ascending.
@@ -983,37 +999,26 @@ impl Matcher<'_> {
     }
 
     fn capture_seq(&self, items: &[Node], p: usize, e: usize, caps: &mut Caps) -> bool {
-        let depth = CAPTURE_DEPTH.with(|d| {
-            let v = d.get() + 1;
-            d.set(v);
-            v
-        });
-        let out = if depth > MAX_PATTERN_DEPTH {
-            false
-        } else {
-            self.capture_seq_inner(items, p, e, caps)
-        };
-        CAPTURE_DEPTH.with(|d| d.set(d.get() - 1));
-        out
-    }
-
-    fn capture_seq_inner(&self, items: &[Node], p: usize, e: usize, caps: &mut Caps) -> bool {
-        let Some((first, rest)) = items.split_first() else {
-            return p == e;
-        };
-        let mids: Vec<usize> = self
-            .step(first, &States::from([(p, 0)]))
-            .keys()
-            .copied()
-            .collect();
-        let rest_node = Node::Seq(rest.to_vec());
-        for &mid in mids.iter().rev() {
-            if mid <= e && self.reaches(&rest_node, mid, e) {
-                self.capture(first, p, mid, caps);
-                return self.capture_seq(rest, mid, e, caps);
-            }
+        let mut pos = p;
+        for (i, item) in items.iter().enumerate() {
+            let mids: Vec<usize> = self
+                .step(item, &States::from([(pos, 0)]))
+                .keys()
+                .copied()
+                .collect();
+            let rest_node = Node::Seq(items[i + 1..].to_vec());
+            let Some(mid) = mids
+                .iter()
+                .rev()
+                .copied()
+                .find(|&mid| mid <= e && self.reaches(&rest_node, mid, e))
+            else {
+                return false;
+            };
+            self.capture(item, pos, mid, caps);
+            pos = mid;
         }
-        false
+        pos == e
     }
 }
 

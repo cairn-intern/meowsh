@@ -1285,6 +1285,24 @@ fn capture_group_over_a_long_repeat_stays_fast_and_correct() {
     assert_eq!(o.stdout, "hello el 2 3\n", "stderr: {}", o.stderr);
 }
 
+#[test]
+fn capture_group_survives_a_long_literal_prefix() {
+    let o = zsh("setopt extendedglob; x=${(l:600::x:)}; \
+         [[ ${x}abc = (#b)${x}(abc) ]]; echo rc=$? m=$match[1] e=$mend[1]");
+    assert_eq!(o.stdout, "rc=0 m=abc e=603\n", "stderr: {}", o.stderr);
+}
+
+#[test]
+fn capture_group_over_a_very_long_repeat() {
+    // 8,208 characters crosses the 8,192 table threshold; 513
+    // repetitions crosses the capture depth cap, so the long-span walk
+    // must stay iterative too.
+    let o = zsh("setopt extendedglob; x=$(printf 'a%.0s' {1..8208}); \
+         [[ $x = (#b)(aaaaaaaaaaaaaaaa)# ]]; echo rc=$? mend=$mend[1]");
+    assert_eq!(o.signal, None);
+    assert_eq!(o.stdout, "rc=0 mend=8208\n", "stderr: {}", o.stderr);
+}
+
 // Round 2 hardening: brace expansion product and `:F:` count caps.
 
 #[test]
