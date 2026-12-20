@@ -390,11 +390,11 @@ pub struct Appended {
 
 // The history file, locked against other shells until it is dropped.
 // The file holds everything the user typed, including secrets pasted
-// at a prompt, so the open is fd-checked: a symlink at the path is
-// refused (O_NOFOLLOW) instead of writing history through it, the
-// opened file must be a regular file owned by the user, and a
-// pre-existing file with loose permissions is tightened to 0600 on
-// the fd (`.mode()` alone only applies at creation).
+// at a prompt, so the open is fd-checked: zsh follows a symlinked
+// HISTFILE (a common dotfiles setup), but the opened file must be a
+// regular file owned by the user, and a pre-existing file with loose
+// permissions is tightened to 0600 on the fd (`.mode()` alone only
+// applies at creation).
 fn open_locked(path: &str) -> std::io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -404,7 +404,6 @@ fn open_locked(path: &str) -> std::io::Result<std::fs::File> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
     let md = f.metadata()?;
     if !md.is_file() || md.uid() != unsafe { libc::geteuid() } {
@@ -620,15 +619,21 @@ mod tests {
     }
 
     #[test]
-    fn locked_history_path_refuses_a_symlink() {
+    fn locked_history_path_follows_a_symlink() {
         let dir = tempfile::TempDir::new().unwrap();
         let target = dir.path().join("target");
         std::fs::write(&target, "original\n").unwrap();
         let link = dir.path().join("h");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let path = link.to_string_lossy().to_string();
-        assert!(append_timed(&path, "secret command", 1).is_err());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original\n");
+        append_timed(&path, "secret command", 1).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "original\n: 1:0;secret command\n"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

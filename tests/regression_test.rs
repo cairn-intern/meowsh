@@ -1281,6 +1281,21 @@ fn noclobber_still_refuses_and_clobber_empty_still_allows() {
         std::fs::read_to_string(dir.path().join("empty")).unwrap(),
         "z\n"
     );
+    // A dangling symlink makes the second open fail with ENOENT; zsh
+    // still reports the exclusive create's EEXIST.
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), dir.path().join("dangle")).unwrap();
+    let o = run_mode(
+        false,
+        &["-c", "setopt noclobber; echo x > dangle; echo rc=$?"],
+        "",
+        Some(dir.path()),
+    );
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("file exists: dangle"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 // Round 2 hardening: pattern and test-expression nesting, (#b) capture.

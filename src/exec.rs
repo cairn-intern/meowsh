@@ -608,36 +608,28 @@ fn open_redir(r: &Redir) -> Result<Target, Option<String>> {
                     if last_errno() != libc::EEXIST {
                         Err(Some(e))
                     } else {
-                        // It exists. Open without creating or
-                        // truncating, then judge the opened file.
-                        let fd = open_file(&target, libc::O_WRONLY).map_err(Some)?;
+                        // It exists. Open without creating or truncating,
+                        // then judge the opened file. zsh restores the
+                        // exclusive create's EEXIST on failure, so a
+                        // dangling symlink or a read-only file still
+                        // reports "file exists", not the second open's
+                        // errno.
+                        let Ok(fd) = open_file(&target, libc::O_WRONLY) else {
+                            return Err(Some(format!("file exists: {}", target)));
+                        };
                         use std::os::fd::FromRawFd;
                         let f =
                             std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
                         match f.metadata() {
-                            Ok(m) if m.is_file() && m.len() > 0 => {
-                                crate::sys::close(fd);
-                                Err(Some(format!("file exists: {}", target)))
-                            }
+                            Ok(m) if !m.is_file() => Ok(Target::Opened(fd)),
                             // CLOBBER_EMPTY: an empty regular file may
-                            // still be overwritten; truncate the fd
-                            // that was just checked.
-                            Ok(m) if m.is_file() && crate::options::is_set("clobberempty") => {
-                                if f.set_len(0).is_err() {
-                                    crate::sys::close(fd);
-                                    Err(Some(file_error(&target, last_errno())))
-                                } else {
-                                    Ok(Target::Opened(fd))
-                                }
+                            // still be reused, without truncating it.
+                            Ok(m) if crate::options::is_set("clobberempty") && m.len() == 0 => {
+                                Ok(Target::Opened(fd))
                             }
-                            Ok(m) if m.is_file() => {
+                            _ => {
                                 crate::sys::close(fd);
                                 Err(Some(format!("file exists: {}", target)))
-                            }
-                            Ok(_) => Ok(Target::Opened(fd)),
-                            Err(_) => {
-                                crate::sys::close(fd);
-                                Err(Some(file_error(&target, last_errno())))
                             }
                         }
                     }
