@@ -742,6 +742,23 @@ fn list_dir(dir: &str) -> Vec<String> {
     names
 }
 
+// Drops duplicate paths from the working set, keeping the readdir flag
+// if any copy earned it. Without this, every `**` component re-walks
+// the subtree under each directory its predecessor already produced
+// (each directory appears once per ancestor), so a pattern with many
+// `**` segments multiplies walks instead of adding them.
+fn dedup_current(current: &mut Vec<(String, bool)>) {
+    current.sort_by(|a, b| a.0.cmp(&b.0));
+    current.dedup_by(|next, kept| {
+        if next.0 == kept.0 {
+            kept.1 |= next.1;
+            true
+        } else {
+            false
+        }
+    });
+}
+
 // Every directory under `dir`, `dir` itself first, not following links.
 fn walk_dirs(dir: &str, dots: bool, out: &mut Vec<String>) {
     out.push(dir.to_string());
@@ -846,6 +863,7 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
                 next.extend(found.into_iter().map(|p| (p, true)));
             }
             current = next;
+            dedup_current(&mut current);
             continue;
         }
         if !crate::pattern::has_meta(comp) {
@@ -854,6 +872,7 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
                 next.push((join(dir, &lit), false));
             }
             current = next;
+            dedup_current(&mut current);
             continue;
         }
         let pat = Pattern::new(comp);
@@ -875,6 +894,7 @@ pub fn glob(pattern: &str, quals: Option<&Quals>) -> Vec<String> {
             }
         }
         current = next;
+        dedup_current(&mut current);
     }
     let mut out: Vec<String> = current
         .into_iter()
