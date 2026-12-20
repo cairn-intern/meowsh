@@ -1464,9 +1464,10 @@ fn word_val(word: &[char], mode: Mode) -> ExpResult<Val> {
     };
     walk(word, m, &mut tmp)?;
     if mode == Mode::Unquoted && !crate::options::is_set("ignorebraces") {
+        let mut budget = MAX_BRACE_FIELDS;
         let mut expanded = Vec::new();
         for f in &tmp.fields {
-            expanded.extend(brace_expand(f)?);
+            expanded.extend(brace_expand(f, &mut budget)?);
         }
         tmp.fields = expanded;
     }
@@ -5803,23 +5804,17 @@ pub fn decode_escapes(s: &str) -> String {
 
 // zsh brace-expands after parameter expansion, so `IF{${^arr},x}` works;
 // only braces and commas from unquoted literal text count.
-// The most fields one word's brace expansion may produce. A single
-// range is already capped at 100,000 by `sequence()`; this caps the
-// product of groups at the same order of magnitude, which is
-// exponential in the group count: twenty `{a,b}` groups in a
+// The most fields one word's brace expansion may produce, shared
+// across every field a parameter expansion split the word into: a
+// single range is already capped at 100,000 by `sequence()`; this
+// caps the product of groups at the same order of magnitude, which
+// is exponential in the group count: twenty `{a,b}` groups in a
 // 120-byte word asked for 1,048,576 fields, and twenty-five for
-// 33 million.
+// 33 million. Sharing the budget across a word matters because
+// `${^arr}{a,b}...` expands braces separately for every array field.
 const MAX_BRACE_FIELDS: usize = 100_000;
 
-fn brace_expand(field: &[(char, u8)]) -> ExpResult<Vec<Vec<(char, u8)>>> {
-    let mut budget = MAX_BRACE_FIELDS;
-    brace_expand_counted(field, &mut budget)
-}
-
-fn brace_expand_counted(
-    field: &[(char, u8)],
-    budget: &mut usize,
-) -> ExpResult<Vec<Vec<(char, u8)>>> {
+fn brace_expand(field: &[(char, u8)], budget: &mut usize) -> ExpResult<Vec<Vec<(char, u8)>>> {
     let active = |i: usize| field[i].1 & B != 0;
     for i in 0..field.len() {
         if field[i].0 != '{' || !active(i) {
@@ -5876,7 +5871,7 @@ fn brace_expand_counted(
             let mut w = field[..i].to_vec();
             w.extend(alt);
             w.extend_from_slice(&field[close + 1..]);
-            out.extend(brace_expand_counted(&w, budget)?);
+            out.extend(brace_expand(&w, budget)?);
         }
         return Ok(out);
     }
@@ -6294,9 +6289,10 @@ pub fn expand_words(words: &[String]) -> ExpResult<Vec<String>> {
         ctx.braces_after = braces && !crate::options::is_set("shfileexpansion");
         walk(&chars, Mode::Unquoted, &mut ctx)?;
         if braces {
+            let mut budget = MAX_BRACE_FIELDS;
             let mut expanded = Vec::new();
             for f in &ctx.fields {
-                expanded.extend(brace_expand(f)?);
+                expanded.extend(brace_expand(f, &mut budget)?);
             }
             ctx.fields = expanded;
             // Filename expansion follows brace expansion: `={ls,}`.

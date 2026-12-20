@@ -1272,6 +1272,26 @@ fn f_modifier_repeat_count_is_capped() {
     assert_eq!(o.stdout, "abc\n", "stderr: {}", o.stderr);
 }
 
+#[test]
+fn brace_expansion_budget_is_shared_across_parameter_fields() {
+    // The budget is for the whole word: three array fields each expanding
+    // to 65,536 fields must not multiply past the cap.
+    let script = format!("a=({{1..3}}); echo ${{^a}}{}", "{a,b}".repeat(16));
+    let o = zsh(&script);
+    assert_eq!(o.signal, None);
+    assert_ne!(o.status, Some(0), "stdout: {}", o.stdout);
+    assert!(o.stderr.contains("too many fields"), "stderr: {}", o.stderr);
+    let script = format!("a=({{1..2}}); echo ${{^a}}{}", "{a,b}".repeat(2));
+    let o = zsh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(
+        o.stdout.split_whitespace().count(),
+        8,
+        "stdout: {}",
+        o.stdout
+    );
+}
+
 // Round 2 hardening: `sysread -s` size cap.
 
 #[test]
