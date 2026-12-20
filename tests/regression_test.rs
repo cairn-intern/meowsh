@@ -1499,10 +1499,11 @@ fn many_recursive_glob_segments_stay_fast_and_unique() {
 
 #[test]
 fn echo_lone_dash_is_an_option_terminator() {
-    // zsh: `echo -` prints an empty line, `echo - x` prints `x`,
-    // `echo - -` prints `-`, and a `-` after -n is printed.
-    let o = zsh("echo -; echo - x; echo - -; echo -n -; echo END");
-    assert_eq!(o.stdout, "\nx\n-\n-END\n");
+    // zsh: a lone `-` ends option parsing wherever it appears among
+    // leading options; only the first `-` is consumed.
+    let o = zsh("echo -; echo - x; echo - -; echo -n -; echo END; \
+         echo -e - x; echo - -n x");
+    assert_eq!(o.stdout, "\nx\n-\nEND\nx\n-n x\n");
 }
 
 #[test]

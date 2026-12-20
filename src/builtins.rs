@@ -2568,26 +2568,26 @@ fn builtin_echo(words: &[String]) -> i32 {
     let mut newline = true;
     // zsh's echo reads escapes unless BSD_ECHO (set in sh emulation).
     let mut escapes = !crate::options::is_set("bsdecho");
-    // zsh: a lone leading `-` ends option parsing and is not printed
-    // (`echo -` prints an empty line, `echo - x` prints `x`). Only the
-    // first word is special this way: `echo -n -` prints `-`.
-    if args.first().map(String::as_str) == Some("-") {
-        args = &args[1..];
-    } else {
-        while let Some(a) = args.first() {
-            let flags = a.strip_prefix('-').unwrap_or("");
-            if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'n' | 'e' | 'E')) {
-                for c in flags.chars() {
-                    match c {
-                        'n' => newline = false,
-                        'e' => escapes = true,
-                        _ => escapes = false,
-                    }
+    // zsh: a lone `-` ends option parsing wherever it appears among
+    // the leading option words and is consumed (`echo -` prints an
+    // empty line, `echo - x` prints `x`, `echo -n -` prints nothing).
+    while let Some(a) = args.first() {
+        if a == "-" {
+            args = &args[1..];
+            break;
+        }
+        let flags = a.strip_prefix('-').unwrap_or("");
+        if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'n' | 'e' | 'E')) {
+            for c in flags.chars() {
+                match c {
+                    'n' => newline = false,
+                    'e' => escapes = true,
+                    _ => escapes = false,
                 }
-                args = &args[1..];
-            } else {
-                break;
             }
+            args = &args[1..];
+        } else {
+            break;
         }
     }
     let mut text = String::new();
