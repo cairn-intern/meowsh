@@ -97,6 +97,24 @@ fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
 }
 
 #[test]
+fn deeply_nested_compound_commands_are_a_parse_error_not_a_crash() {
+    // Fed on stdin: the script is too long for one -c argument.
+    let script = format!(
+        "{}echo hi{}",
+        "if true; then ".repeat(20000),
+        "; fi".repeat(20000)
+    );
+    let o = piped(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_ne!(o.status, Some(0));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
 fn sysread_rejects_an_fd_that_overflows_i32() {
     let o = sh("zmodload zsh/system; sysread -i 4294967297 -s 1 x; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
@@ -105,6 +123,61 @@ fn sysread_rejects_an_fd_that_overflows_i32() {
         "stderr: {}",
         o.stderr
     );
+}
+
+#[test]
+fn deeply_nested_arithmetic_is_an_error_not_a_crash() {
+    let script = format!("echo $(( {}1{} ))", "(".repeat(50000), ")".repeat(50000));
+    let o = sh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_eq!(o.status, Some(1));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn deeply_nested_parameter_expansion_is_an_error_not_a_crash() {
+    let script = format!("echo {}x{}", "${".repeat(20000), "}".repeat(20000));
+    let o = sh(&script);
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_eq!(o.status, Some(1));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn self_referential_e_flag_expansion_is_an_error_not_a_crash() {
+    // The (e) flag re-expands the value; a value that mentions itself
+    // recursed without limit and aborted the shell.
+    let o = sh("a='${(e)a}'; echo ${(e)a}");
+    assert_eq!(o.signal, None, "stderr: {}", o.stderr);
+    assert_ne!(o.status, Some(0));
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn moderate_nesting_still_works() {
+    let script = format!(
+        "{}echo hi{}",
+        "if true; then ".repeat(200),
+        "; fi".repeat(200)
+    );
+    let o = sh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "hi\n");
+    let script = format!("echo $(( {}42{} ))", "(".repeat(200), ")".repeat(200));
+    let o = sh(&script);
+    assert_eq!(o.stdout, "42\n", "stderr: {}", o.stderr);
 }
 
 #[test]
@@ -1195,4 +1268,76 @@ fn sysread_rejects_an_oversized_read_instead_of_allocating_it() {
         None,
     );
     assert!(o.stdout.starts_with("rc=0 x=hello"), "stdout: {}", o.stdout);
+}
+
+// Round 2 hardening: parsing one long command was quadratic.
+
+#[test]
+fn one_command_with_many_words_parses_in_linear_time() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut script = String::from("echo");
+    for _ in 0..40_000 {
+        script.push_str(" w");
+    }
+    script.push_str(" | wc -w\n");
+    std::fs::write(dir.path().join("words.zsh"), &script).expect("write");
+    let o = run(&["words.zsh"], "", Some(dir.path()));
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "40000\n");
+}
+
+#[test]
+fn many_words_inside_command_substitution_with_case() {
+    let mut inner = String::from("echo a");
+    for _ in 0..2_000 {
+        inner.push_str(" a");
+    }
+    let script = format!(
+        "x=$({}; case b in b) echo hit;; esac); echo $x | tr ' ' '\\n' | tail -1",
+        inner
+    );
+    let o = sh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert!(o.stdout.ends_with("hit\n"), "stdout: {}", o.stdout);
+}
+
+#[test]
+fn multi_name_function_definition_still_works() {
+    let o = sh("aa bb () { echo made; }; aa; bb");
+    assert_eq!(o.stdout, "made\nmade\n", "stderr: {}", o.stderr);
+}
+
+// Round 2 hardening: `**` components multiplied directory walks.
+
+#[test]
+fn many_recursive_glob_segments_stay_fast_and_unique() {
+    let dir = TempDir::new().expect("tempdir");
+    // Branching 2, depth 6: 127 directories, one file at the bottom of
+    // each branch path. Twenty `**` segments over this tree took over
+    // 30 s before the fix and about half a second after it.
+    fn build(base: &std::path::Path, depth: usize) {
+        if depth == 0 {
+            std::fs::write(base.join("f"), "x").expect("write f");
+            return;
+        }
+        for name in ["a", "b"] {
+            let q = base.join(name);
+            std::fs::create_dir(&q).expect("mkdir");
+            build(&q, depth - 1);
+        }
+    }
+    build(dir.path(), 6);
+    let pat = std::iter::repeat_n("**", 20).collect::<Vec<_>>().join("/");
+    let script = format!("echo {}/f | wc -w; echo {}/f", pat, pat);
+    let o = run(&["-c", &script], "", Some(dir.path()));
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    let mut lines = o.stdout.lines();
+    assert_eq!(lines.next(), Some("64"), "stdout: {}", o.stdout);
+    // Each file appears exactly once in the second expansion.
+    let files: Vec<&str> = lines.flat_map(|l| l.split_whitespace()).collect();
+    assert_eq!(files.len(), 64, "stdout: {}", o.stdout);
+    let mut sorted = files.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 64, "duplicates in: {}", o.stdout);
 }

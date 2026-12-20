@@ -128,7 +128,63 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
+/// The stack the shell runs on. Parsing, expansion, execution and
+/// deparsing all recurse per nesting level, and a debug build spends
+/// several times the stack per level that the release build does, so
+/// the 512 nesting limits cannot be honoured on a standard 8 MiB
+/// main-thread stack in every build profile (a debug build overflows
+/// below the limit). Running the shell on a thread with a large
+/// explicit stack makes the limits mean the same thing in both
+/// profiles. The reservation is virtual; pages are committed only as
+/// the stack actually grows.
+const SHELL_STACK_SIZE: usize = 256 * 1024 * 1024;
+
+/// Blocks every signal that can be blocked on the calling thread.
+/// The shell's trap handler only records the signal in an atomic that
+/// the shell thread polls, so a trapped signal must be delivered to
+/// the shell thread itself; delivered to any other thread, its handler
+/// may not run until after the shell has raced past its last poll.
+fn block_signals() {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut set);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+/// Undoes `block_signals` on the calling thread.
+fn unblock_signals() {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut set);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+    }
+}
+
 fn main() {
+    // The worker inherits this thread's signal mask, so block signals
+    // before spawning and let the worker unblock them: the parked main
+    // thread then never takes a signal that belongs to the shell.
+    block_signals();
+    let spawned = std::thread::Builder::new()
+        .stack_size(SHELL_STACK_SIZE)
+        .spawn(real_main);
+    match spawned {
+        Ok(child) => {
+            if child.join().is_err() {
+                // The shell thread panicked; debug builds unwind
+                // instead of aborting. Match the usual exit code.
+                std::process::exit(101);
+            }
+        }
+        // If the thread cannot be spawned at all, run on the main
+        // thread rather than not running.
+        Err(_) => real_main(),
+    }
+}
+
+fn real_main() {
+    unblock_signals();
     shell_init();
     let argv: Vec<String> = {
         use std::os::unix::ffi::OsStrExt;

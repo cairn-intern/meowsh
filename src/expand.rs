@@ -2138,6 +2138,13 @@ fn param_value(name: &str, sub: Option<&str>) -> ExpResult<Val> {
     // zsh/parameter's $jobstates: a job's state, mark and processes.
     if name == "jobstates" && !with_shell(|s| s.assoc("jobstates").is_some()) {
         let key = expand_string(sub)?;
+        if key == "@" || key == "*" {
+            let values = crate::jobs::job_ids()
+                .into_iter()
+                .filter_map(crate::jobs::job_state_text)
+                .collect();
+            return Ok(Val::List(values, key == "*"));
+        }
         return Ok(
             match key
                 .parse::<i32>()
@@ -4342,7 +4349,15 @@ thread_local! {
     static STAR_EXTGLOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The deepest `${...}` nesting braced() accepts. Nested expansions
+/// recurse through braced_inner and expand_inner; a few thousand
+/// nested `${` overflow the stack and abort the shell.
+const MAX_BRACED_DEPTH: usize = 512;
+
 fn braced(body: &[char], mode: Mode) -> ExpResult<Val> {
+    if IN_BRACES.with(|b| b.get()) >= MAX_BRACED_DEPTH {
+        return fail("bad substitution: expansion nested too deeply");
+    }
     IN_BRACES.with(|b| b.set(b.get() + 1));
     let prev_dq = IN_DQ_SUB.with(|d| {
         let p = d.get();
