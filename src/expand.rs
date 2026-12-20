@@ -1464,7 +1464,12 @@ fn word_val(word: &[char], mode: Mode) -> ExpResult<Val> {
     };
     walk(word, m, &mut tmp)?;
     if mode == Mode::Unquoted && !crate::options::is_set("ignorebraces") {
-        tmp.fields = tmp.fields.iter().flat_map(|f| brace_expand(f)).collect();
+        let mut budget = MAX_BRACE_FIELDS;
+        let mut expanded = Vec::new();
+        for f in &tmp.fields {
+            expanded.extend(brace_expand(f, &mut budget)?);
+        }
+        tmp.fields = expanded;
     }
     Ok(Val::Tagged(tmp.fields))
 }
@@ -2138,6 +2143,13 @@ fn param_value(name: &str, sub: Option<&str>) -> ExpResult<Val> {
     // zsh/parameter's $jobstates: a job's state, mark and processes.
     if name == "jobstates" && !with_shell(|s| s.assoc("jobstates").is_some()) {
         let key = expand_string(sub)?;
+        if key == "@" || key == "*" {
+            let values = crate::jobs::job_ids()
+                .into_iter()
+                .filter_map(crate::jobs::job_state_text)
+                .collect();
+            return Ok(Val::List(values, key == "*"));
+        }
         return Ok(
             match key
                 .parse::<i32>()
@@ -2757,9 +2769,17 @@ fn apply_modifier(m: &Modifier, s: &str, subst: &Option<(String, String)>) -> St
         }
         return cur;
     }
+    // `:F:n:` gets the `:f` treatment above: a fixed point ends the
+    // loop early, and the count and the result size are capped no
+    // matter what n asks for. Without this, `:F:100000000:h` repeated
+    // a no-op modifier a hundred million times.
     let mut cur = s.to_string();
-    for _ in 0..m.rec {
-        cur = once(&cur);
+    for _ in 0..m.rec.min(10_000) {
+        let next = once(&cur);
+        if next == cur || next.len() > 10_000_000 {
+            return next;
+        }
+        cur = next;
     }
     cur
 }
@@ -4342,7 +4362,15 @@ thread_local! {
     static STAR_EXTGLOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The deepest `${...}` nesting braced() accepts. Nested expansions
+/// recurse through braced_inner and expand_inner; a few thousand
+/// nested `${` overflow the stack and abort the shell.
+const MAX_BRACED_DEPTH: usize = 512;
+
 fn braced(body: &[char], mode: Mode) -> ExpResult<Val> {
+    if IN_BRACES.with(|b| b.get()) >= MAX_BRACED_DEPTH {
+        return fail("bad substitution: expansion nested too deeply");
+    }
     IN_BRACES.with(|b| b.set(b.get() + 1));
     let prev_dq = IN_DQ_SUB.with(|d| {
         let p = d.get();
@@ -5776,7 +5804,17 @@ pub fn decode_escapes(s: &str) -> String {
 
 // zsh brace-expands after parameter expansion, so `IF{${^arr},x}` works;
 // only braces and commas from unquoted literal text count.
-fn brace_expand(field: &[(char, u8)]) -> Vec<Vec<(char, u8)>> {
+// The most fields one word's brace expansion may produce, shared
+// across every field a parameter expansion split the word into: a
+// single range is already capped at 100,000 by `sequence()`; this
+// caps the product of groups at the same order of magnitude, which
+// is exponential in the group count: twenty `{a,b}` groups in a
+// 120-byte word asked for 1,048,576 fields, and twenty-five for
+// 33 million. Sharing the budget across a word matters because
+// `${^arr}{a,b}...` expands braces separately for every array field.
+const MAX_BRACE_FIELDS: usize = 100_000;
+
+fn brace_expand(field: &[(char, u8)], budget: &mut usize) -> ExpResult<Vec<Vec<(char, u8)>>> {
     let active = |i: usize| field[i].1 & B != 0;
     for i in 0..field.len() {
         if field[i].0 != '{' || !active(i) {
@@ -5833,11 +5871,15 @@ fn brace_expand(field: &[(char, u8)]) -> Vec<Vec<(char, u8)>> {
             let mut w = field[..i].to_vec();
             w.extend(alt);
             w.extend_from_slice(&field[close + 1..]);
-            out.extend(brace_expand(&w));
+            out.extend(brace_expand(&w, budget)?);
         }
-        return out;
+        return Ok(out);
     }
-    vec![field.to_vec()]
+    if *budget == 0 {
+        return fail("brace expansion produces too many fields");
+    }
+    *budget -= 1;
+    Ok(vec![field.to_vec()])
 }
 
 // Finds the `}` matching the `{` at `open` and the top-level commas.
@@ -6247,7 +6289,12 @@ pub fn expand_words(words: &[String]) -> ExpResult<Vec<String>> {
         ctx.braces_after = braces && !crate::options::is_set("shfileexpansion");
         walk(&chars, Mode::Unquoted, &mut ctx)?;
         if braces {
-            ctx.fields = ctx.fields.iter().flat_map(|f| brace_expand(f)).collect();
+            let mut budget = MAX_BRACE_FIELDS;
+            let mut expanded = Vec::new();
+            for f in &ctx.fields {
+                expanded.extend(brace_expand(f, &mut budget)?);
+            }
+            ctx.fields = expanded;
             // Filename expansion follows brace expansion: `={ls,}`.
             if ctx.braces_after && word.starts_with('=') && word.contains('{') {
                 for f in ctx.fields.iter_mut() {

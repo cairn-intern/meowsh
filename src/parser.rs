@@ -22,6 +22,38 @@ impl From<LexError> for ParseError {
 
 type PResult<T> = Result<T, ParseError>;
 
+/// The deepest command nesting the parser accepts. The parser, the
+/// executor and the deparser all walk the tree recursively, so an
+/// unbounded nest (thousands of `if` or `while` around a command) is a
+/// stack overflow and, with panic=abort, a dead shell on input as small
+/// as a pasted line. 512 is far past any real script and far below the
+/// overflow point. The counter is thread-local and shared across
+/// Parser instances, so nesting through command substitution, `eval`
+/// and sourced text counts toward the same limit.
+pub const MAX_PARSE_DEPTH: usize = 512;
+
+thread_local! {
+    static PARSE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` one nesting level deeper, refusing past MAX_PARSE_DEPTH.
+fn parse_nested<T>(f: impl FnOnce(&mut Parser) -> PResult<T>, p: &mut Parser) -> PResult<T> {
+    let depth = PARSE_DEPTH.with(|d| {
+        let depth = d.get() + 1;
+        d.set(depth);
+        depth
+    });
+    let r = if depth > MAX_PARSE_DEPTH {
+        Err(ParseError::Syntax(
+            "parse error: command nested too deeply".into(),
+        ))
+    } else {
+        f(p)
+    };
+    PARSE_DEPTH.with(|d| d.set(d.get() - 1));
+    r
+}
+
 // zsh's reserved words, which POSIX_ALIASES keeps from alias expansion.
 const RESERVED_WORDS: &[&str] = &[
     "!",
@@ -523,6 +555,10 @@ impl Parser {
     }
 
     fn parse_command(&mut self) -> PResult<Node> {
+        parse_nested(|p| p.parse_command_inner(), self)
+    }
+
+    fn parse_command_inner(&mut self) -> PResult<Node> {
         while self.try_alias()? {}
         let tok = self.peek()?.clone();
         let node = match &tok {
@@ -841,6 +877,10 @@ impl Parser {
             ..SimpleCmd::default()
         };
         let line = cmd.line;
+        // Whether every word so far could be a function name, kept as a
+        // running flag: rescanning `cmd.words` for it on every word made
+        // parsing one long command quadratic in its word count.
+        let mut words_all_func_names = true;
         loop {
             if let Some(r) = self.try_parse_redirect()? {
                 cmd.redirs.push(r);
@@ -867,6 +907,7 @@ impl Parser {
                                 let items = self.parse_array_items()?;
                                 cmd.decl_arrays.push((cmd.words.len(), items));
                             }
+                            words_all_func_names &= is_func_name(&w);
                             cmd.words.push(w);
                             continue;
                         }
@@ -883,6 +924,7 @@ impl Parser {
                 self.peeked = None;
                 match self.lex.glob_word_after_paren() {
                     Some(w) => {
+                        words_all_func_names &= is_func_name(&w);
                         cmd.words.push(w);
                         continue;
                     }
@@ -942,7 +984,7 @@ impl Parser {
             if !cmd.words.is_empty()
                 && cmd.assigns.is_empty()
                 && cmd.redirs.is_empty()
-                && cmd.words.iter().all(|w| is_func_name(w))
+                && words_all_func_names
                 && is_func_name(&word)
                 && self.peek_is_op("(")?
                 && (self.peeked_queued || self.lex.next_after_blanks_is(")"))
@@ -991,6 +1033,7 @@ impl Parser {
                     traced: false,
                 });
             }
+            words_all_func_names &= is_func_name(&word);
             cmd.words.push(word);
         }
         if cmd.words.is_empty() && cmd.assigns.is_empty() && cmd.redirs.is_empty() {
