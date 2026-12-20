@@ -403,7 +403,15 @@ struct P {
     pos: usize,
     src: Vec<char>,
     starts: Vec<usize>,
+    // Live recursion depth of unary(), which every nested parenthesis,
+    // unary operator and function argument passes through. Unbounded,
+    // a few thousand nested parentheses overflow the stack and abort
+    // the shell.
+    depth: usize,
 }
+
+/// The deepest arithmetic nesting eval_num accepts.
+const MAX_ARITH_DEPTH: usize = 512;
 
 type R = Result<Num, String>;
 
@@ -824,6 +832,17 @@ impl P {
     }
 
     fn unary(&mut self, skip: bool) -> R {
+        self.depth += 1;
+        if self.depth > MAX_ARITH_DEPTH {
+            self.depth -= 1;
+            return Err("bad math expression: expression nested too deeply".to_string());
+        }
+        let r = self.unary_inner(skip);
+        self.depth -= 1;
+        r
+    }
+
+    fn unary_inner(&mut self, skip: bool) -> R {
         if let Some(op) = self.eat_op(&["+", "-", "!", "~", "++", "--"]) {
             if op == "++" || op == "--" {
                 let name = match self.peek() {
@@ -1016,6 +1035,7 @@ pub fn eval_num(expr: &str) -> R {
         pos: 0,
         src: expr.chars().collect(),
         starts,
+        depth: 0,
     };
     let v = p.comma(false)?;
     if let Ok(mut l) = LAST_VALUE.lock() {
