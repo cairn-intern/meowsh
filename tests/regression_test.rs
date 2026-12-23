@@ -198,6 +198,10 @@ fn print_and_printf_escapes_follow_their_mode() {
     assert_eq!(hex("printf '%b' 'A\\xZB'"), "41005a42");
     assert_eq!(hex("print -n 'A\\xZB'"), "41005a42");
     assert_eq!(hex("printf 'A\\uZB'"), "41005a42");
+    // A %b argument reads \0 the echo way: the zero is skipped and
+    // the number comes from what follows it, hex after an x.
+    assert_eq!(hex("printf '%b' 'a\\0x'"), "6100");
+    assert_eq!(hex("printf '%b' 'a\\0x41b'"), "614162");
 }
 
 #[test]
