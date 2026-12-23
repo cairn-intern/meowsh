@@ -158,7 +158,9 @@ fn printf_huge_field_width_is_capped_instead_of_aborting() {
     ] {
         let o = zsh(script);
         assert_eq!(o.signal, None, "script: {} stderr: {}", script, o.stderr);
-        assert_eq!(o.stdout, "1000000\n", "script: {}", script);
+        // wc pads its count with leading spaces on some systems
+        // (macOS), so compare the trimmed count.
+        assert_eq!(o.stdout.trim(), "1000000", "script: {}", script);
     }
     // Ordinary widths are untouched.
     let o = zsh("printf '[%5s][%-5s]' ab cd");
