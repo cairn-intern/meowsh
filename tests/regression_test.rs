@@ -98,6 +98,34 @@ fn arithmetic_overflow_does_not_crash() {
 }
 
 #[test]
+fn huge_subscript_assignment_errors_instead_of_aborting() {
+    // Growing an array to a script-supplied subscript asked the
+    // allocator for index * 24 bytes and aborted the process when it
+    // refused: 2.4 GB for a[100000000]=x, 51 GB for a[2147483648]=x.
+    // Every spelling of the assignment now refuses the subscript the
+    // way a[0] already did: an error, exit 1, no signal.
+    for script in [
+        "a=(); a[100000000]=x",
+        "a=(); a[2147483648]=x",
+        "b=([200000000]=y)",
+        "s=abc; s[2000000000,2000000000]=Z",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.signal, None, "script: {}", script);
+        assert_eq!(o.status, Some(1), "script: {}", script);
+        assert!(
+            o.stderr.contains("assignment to invalid subscript range"),
+            "script: {} stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    // Ordinary sparse assignments and splices still work.
+    let o = zsh("a=(); a[1000]=x; echo ${#a} $a[1000]; s=abc; s[100,100]=Z; echo ${#s}");
+    assert_eq!(o.stdout, "1000 x\n4\n", "stderr: {}", o.stderr);
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
