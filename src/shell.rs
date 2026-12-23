@@ -1560,6 +1560,23 @@ pub fn plain_items(items: &[ArrItem]) -> Vec<String> {
 /// `name=(items)` / `name+=(items)` with `[key]=value` items: for an
 /// associative array each sets a key (plain items pair up); for a normal
 /// array `[n]=v` sets element n and later plain items follow it.
+/// The most elements a single subscript assignment may grow an array
+/// (or a scalar, whose characters are held the same way) to. A
+/// subscript comes straight from the script, and growing to it used
+/// to ask the allocator for `index * size_of::<String>()` bytes:
+/// `a[100000000]=x` asked for 2.4 GB and `a[2147483648]=x` for 51 GB,
+/// and a failed allocation aborts the process, taking the shell down
+/// with no error and no chance to recover. Past the cap the
+/// assignment is refused like any other out-of-range subscript, and
+/// the growth itself is reserved fallibly, so a smaller request that
+/// still cannot be served is an error too, never an abort.
+const MAX_SUBSCRIPT_ELEMENTS: usize = 10_000_000;
+
+fn grow_array(arr: &mut Vec<String>, new_len: usize) -> bool {
+    new_len <= arr.len()
+        || (new_len <= MAX_SUBSCRIPT_ELEMENTS && arr.try_reserve_exact(new_len - arr.len()).is_ok())
+}
+
 pub fn array_assign_items(name: &str, items: Vec<ArrItem>, append: bool) -> bool {
     let _swap = crate::shell::RefSwap::enter(name);
     if placeholder_ref(name) {
@@ -1670,6 +1687,10 @@ pub fn array_assign_items(name: &str, items: Vec<ArrItem>, append: bool) -> bool
                 }
                 let k = (n - 1) as usize;
                 if arr.len() <= k {
+                    if !grow_array(&mut arr, k + 1) {
+                        shell_err(&format!("{}: assignment to invalid subscript range", name));
+                        return false;
+                    }
                     arr.resize(k + 1, String::new());
                 }
                 if add {
@@ -1718,6 +1739,10 @@ fn array_splice_inner(name: &str, sub: &str, items: Vec<String>) -> bool {
     let start = (norm(a).max(1) - 1) as usize;
     let end = (norm(b).max(start as i64)) as usize;
     if arr.len() < start {
+        if !grow_array(&mut arr, start) {
+            shell_err(&format!("{}: assignment to invalid subscript range", name));
+            return false;
+        }
         arr.resize(start, String::new());
     }
     let end = end.min(arr.len());
@@ -1851,6 +1876,11 @@ pub fn array_set_subscript(name: &str, subscript: &str, value: String, append: b
         resolved as usize
     };
     if items.len() <= idx {
+        if !grow_array(&mut items, idx + 1) {
+            drop(shell);
+            shell_err(&format!("{}: assignment to invalid subscript range", name));
+            return false;
+        }
         items.resize(idx + 1, String::new());
     }
     if append {
