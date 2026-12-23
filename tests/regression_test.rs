@@ -160,10 +160,16 @@ fn echo_decodes_its_own_escape_set_not_dollar_quote() {
     assert_eq!(hex("echo -n 'a\\M-ab'"), "615c4d2d6162");
     assert_eq!(hex("echo -n 'a\\C-bb'"), "615c432d6262");
     assert_eq!(hex("echo -n 'a\\101b'"), "615c31303162");
-    // \0 takes up to three octal digits after it; a non-digit after
-    // a bare \0 is consumed and ignored.
+    // \0 skips the zero and reads the number from what follows it:
+    // hex after an x, otherwise octal the way zstrtol reads it, so
+    // a character that is not part of the number stays in place.
     assert_eq!(hex("echo -n 'a\\0101Y'"), "614159");
     assert_eq!(hex("echo -n 'a\\0x'"), "6100");
+    assert_eq!(hex("echo -n 'a\\0Y'"), "610059");
+    assert_eq!(hex("echo -n 'a\\0x41b'"), "614162");
+    assert_eq!(hex("echo -n 'a\\08'"), "610038");
+    assert_eq!(hex("echo -n 'a\\0\\nb'"), "61000a62");
+    assert_eq!(hex("echo -n 'a\\0 b'"), "610062");
     // \x and \u with no digits are a NUL.
     assert_eq!(hex("echo -n 'a\\x'"), "6100");
     assert_eq!(hex("echo -n 'a\\u'"), "6100");

@@ -5826,13 +5826,54 @@ pub fn decode_escapes(s: &str) -> String {
     }
 }
 
+/// The byte a `\0` escape stands for, read the way zsh's
+/// getkeystring reads it: the zero is skipped and the number comes
+/// from what follows it, in base 16 when that is an `x` (at most
+/// two digits; the `x` is consumed either way) and otherwise in
+/// base 8, read the way zstrtol reads a number over a window of at
+/// most three characters: blanks in the window are skipped, octal
+/// digits in it make the value, and anything else ends the number
+/// without being consumed. With no digits the byte is a NUL, and
+/// whatever ended the number is left for the caller to process as
+/// ordinary text. `i` is left just past the characters the number
+/// used.
+pub fn zero_escape_value(chars: &[char], i: &mut usize) -> u8 {
+    let n = chars.len();
+    if chars.get(*i) == Some(&'x') {
+        *i += 1;
+        let start = *i;
+        let mut v: u32 = 0;
+        while *i < n && *i - start < 2 && chars[*i].is_ascii_hexdigit() {
+            v = v * 16 + chars[*i].to_digit(16).unwrap();
+            *i += 1;
+        }
+        return (v & 0xff) as u8;
+    }
+    let mut v: u32 = 0;
+    let mut scanned = 0;
+    while scanned < 3 && *i < n {
+        let c = chars[*i];
+        if matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r') {
+            *i += 1;
+            scanned += 1;
+        } else if let Some(d) = c.to_digit(8) {
+            v = v * 8 + d;
+            *i += 1;
+            scanned += 1;
+        } else {
+            break;
+        }
+    }
+    (v & 0xff) as u8
+}
+
 /// Decodes backslash escapes the way zsh's `echo` does, which is a
-/// smaller set than `$'...'`: only the letter escapes below, `\0`
-/// plus up to three octal digits, `\x`, `\u` and `\U` decode. `\"`,
-/// `\'`, `\?`, `\E`, `\M-`, `\C-` and octal without the leading zero
-/// keep their backslash, where decode_escapes (the `$'...'` rules)
-/// decoded them all. A `\x`, `\u` or `\U` with no digits is a NUL,
-/// and the character after a bare `\0` is consumed and ignored.
+/// smaller set than `$'...'`: only the letter escapes below, `\0`,
+/// `\x`, `\u` and `\U` decode. `\"`, `\'`, `\?`, `\E`, `\M-`, `\C-`
+/// and octal without the leading zero keep their backslash, where
+/// decode_escapes (the `$'...'` rules) decoded them all. A `\x`,
+/// `\u` or `\U` with no digits is a NUL. `\0` skips the zero and
+/// reads the number from what follows it (see zero_escape_value).
 /// Returns the decoded text and whether `\c` cut it short.
 pub fn echo_escapes(s: &str) -> (String, bool) {
     let chars: Vec<char> = s.chars().collect();
@@ -5869,15 +5910,9 @@ pub fn echo_escapes(s: &str) -> (String, bool) {
             'v' => out.push('\x0b'),
             '\\' => out.push('\\'),
             'c' => return (out, true),
-            '0' => match digits(&mut i, 8, 3) {
-                Some(v) => out.push(crate::shell::raw_byte_char((v & 0xff) as u8)),
-                None => {
-                    if i < n {
-                        i += 1;
-                    }
-                    out.push('\0');
-                }
-            },
+            '0' => out.push(crate::shell::raw_byte_char(zero_escape_value(
+                &chars, &mut i,
+            ))),
             'x' => match digits(&mut i, 16, 2) {
                 Some(v) => out.push(crate::shell::raw_byte_char((v & 0xff) as u8)),
                 None => out.push('\0'),
