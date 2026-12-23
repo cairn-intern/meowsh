@@ -203,8 +203,11 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
             '\\' => out.push('\\'),
             'c' => return (out, true),
             '0' if how == Keys::PrintfArg => {
-                let v = digits(&mut i, 8, 3).unwrap_or(0);
-                out.push(crate::shell::raw_byte_char((v & 0xff) as u8));
+                // A %b argument reads \0 the echo way: the zero is
+                // skipped and the number comes from what follows
+                // it, hex after an x (see zero_escape_value).
+                let v = crate::expand::zero_escape_value(&chars, &mut i);
+                out.push(crate::shell::raw_byte_char(v));
             }
             '0'..='7' if how != Keys::PrintfArg => {
                 i -= 1;
