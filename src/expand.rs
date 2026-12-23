@@ -3426,9 +3426,8 @@ fn computed_special_type(name: &str) -> Option<String> {
         "SECONDS" if crate::shell::SECONDS_FLOAT.load(std::sync::atomic::Ordering::Relaxed) => {
             "float-special".to_string()
         }
-        "RANDOM" | "SECONDS" | "UID" | "EUID" | "GID" | "EGID" | "COLUMNS" | "LINES" => {
-            "integer-special".to_string()
-        }
+        "RANDOM" | "SECONDS" | "UID" | "EUID" | "GID" | "EGID" | "COLUMNS" | "LINES"
+        | "HISTCMD" => "integer-special".to_string(),
         "ZSH_SUBSHELL" | "LINENO" => "integer-readonly-special".to_string(),
         "ZSH_EXEPATH" => "scalar-readonly-special".to_string(),
         "USERNAME" => "scalar-special".to_string(),
