@@ -126,6 +126,16 @@ fn huge_subscript_assignment_errors_instead_of_aborting() {
 }
 
 #[test]
+fn echo_of_a_million_plain_characters_completes() {
+    // Escape decoding recounted the output's characters for every input
+    // character, so a long escape-free argument never finished (the
+    // harness deadline fails this test on the unfixed code).
+    let o = zsh("x=${(l:1000000::x:)y}; echo -n \"$x\" | wc -c; echo -n 'a\\tb' | wc -c");
+    assert_eq!(o.signal, None);
+    assert_eq!(o.stdout, "1000000\n3\n", "stderr: {}", o.stderr);
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);

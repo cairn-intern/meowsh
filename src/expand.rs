@@ -5702,10 +5702,14 @@ fn ansi_c_opts(
     };
     // `\M-x` sets the top bit of the next character, `\C-x` makes it a
     // control character; the next character may be an escape itself.
+    // `mark` is the byte length of `out` when the pending modifier was
+    // seen: any push since then means there is a character to modify.
+    // (Counting characters here instead made decoding quadratic, so a
+    // long escape-free argument to echo never finished.)
     let (mut meta, mut ctrl) = (false, false);
     let mut mark = 0;
     let modify = |out: &mut String, meta: &mut bool, ctrl: &mut bool, mark: usize| {
-        if (*meta || *ctrl) && out.chars().count() > mark {
+        if (*meta || *ctrl) && out.len() > mark {
             let ch = out.pop().unwrap_or_default();
             let mut v = crate::shell::decode_raw_byte(ch)
                 .map(u32::from)
@@ -5727,7 +5731,7 @@ fn ansi_c_opts(
     };
     while i < n {
         modify(&mut out, &mut meta, &mut ctrl, mark);
-        mark = out.chars().count();
+        mark = out.len();
         if caret && !ctrl && chars[i] == '^' && i + 1 < n {
             ctrl = true;
             i += 1;
@@ -6588,6 +6592,18 @@ mod tests {
 
     fn words(s: &[&str]) -> Vec<String> {
         expand_words(&s.iter().map(|w| w.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn ansi_c_meta_and_ctrl_modify_the_character_before() {
+        // \M-a sets the top bit of `a`: the result is the single byte
+        // 0xE1, as zsh emits it, held in the string as U+10FFE1 (the
+        // raw high byte encoding; see shell::raw_byte_char).
+        let v: Vec<char> = "\\M-a\\C-b\\E\\x41 plain".chars().collect();
+        assert_eq!(ansi_c(&v, false).unwrap(), "\u{10ffe1}\u{2}\u{1b}A plain");
+        // A modifier after text it cannot change leaves the text alone.
+        let v: Vec<char> = "a\\C-".chars().collect();
+        assert_eq!(ansi_c(&v, false).unwrap(), "a");
     }
 
     #[test]
