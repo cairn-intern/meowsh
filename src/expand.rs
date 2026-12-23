@@ -5817,7 +5817,7 @@ fn dollar_squote_text(chars: &[char]) -> ExpResult<String> {
     Ok(s)
 }
 
-/// Decodes backslash escapes the way `$'...'` does (used by `echo -e`).
+/// Decodes backslash escapes the way `$'...'` does.
 pub fn decode_escapes(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     match ansi_c(&chars, true) {
@@ -5827,6 +5827,75 @@ pub fn decode_escapes(s: &str) -> String {
             String::new()
         }
     }
+}
+
+/// Decodes backslash escapes the way zsh's `echo` does, which is a
+/// smaller set than `$'...'`: only the letter escapes below, `\0`
+/// plus up to three octal digits, `\x`, `\u` and `\U` decode. `\"`,
+/// `\'`, `\?`, `\E`, `\M-`, `\C-` and octal without the leading zero
+/// keep their backslash, where decode_escapes (the `$'...'` rules)
+/// decoded them all. A `\x`, `\u` or `\U` with no digits is a NUL,
+/// and the character after a bare `\0` is consumed and ignored.
+/// Returns the decoded text and whether `\c` cut it short.
+pub fn echo_escapes(s: &str) -> (String, bool) {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    let mut out = String::new();
+    let mut i = 0;
+    let digits = |i: &mut usize, radix: u32, max: usize| -> Option<u32> {
+        let start = *i;
+        while *i < n && *i - start < max && chars[*i].is_digit(radix) {
+            *i += 1;
+        }
+        (*i > start).then(|| {
+            chars[start..*i]
+                .iter()
+                .fold(0, |v, c| v * radix + c.to_digit(radix).unwrap())
+        })
+    };
+    while i < n {
+        if chars[i] != '\\' || i + 1 >= n {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let c = chars[i + 1];
+        i += 2;
+        match c {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'a' => out.push('\x07'),
+            'b' => out.push('\x08'),
+            'e' => out.push('\x1b'),
+            'f' => out.push('\x0c'),
+            'v' => out.push('\x0b'),
+            '\\' => out.push('\\'),
+            'c' => return (out, true),
+            '0' => match digits(&mut i, 8, 3) {
+                Some(v) => out.push(crate::shell::raw_byte_char((v & 0xff) as u8)),
+                None => {
+                    if i < n {
+                        i += 1;
+                    }
+                    out.push('\0');
+                }
+            },
+            'x' => match digits(&mut i, 16, 2) {
+                Some(v) => out.push(crate::shell::raw_byte_char((v & 0xff) as u8)),
+                None => out.push('\0'),
+            },
+            'u' | 'U' => match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
+                Some(v) => out.push(char::from_u32(v).unwrap_or('\u{fffd}')),
+                None => out.push('\0'),
+            },
+            _ => {
+                out.push('\\');
+                out.push(c);
+            }
+        }
+    }
+    (crate::shell::normalize_zstr(&out), false)
 }
 
 // ---- brace expansion ------------------------------------------------------

@@ -145,6 +145,36 @@ fn echo_of_a_million_plain_characters_completes() {
 }
 
 #[test]
+fn echo_decodes_its_own_escape_set_not_dollar_quote() {
+    // echo used the $'...' decoder, so it decoded escapes zsh's echo
+    // keeps literal (\" \' \? \E \M- \C-, octal with no leading
+    // zero), read \0's value from the wrong digits, and kept \x and
+    // \u literal where zsh emits a NUL. Byte exact, via od.
+    let hex = |script: &str| -> String {
+        zsh(&format!("{} | od -An -tx1 | tr -d \" \\n\"", script)).stdout
+    };
+    // Kept literal by zsh's echo.
+    assert_eq!(hex("echo -n 'a\\\"b'"), "615c2262");
+    assert_eq!(hex("echo -n 'a\\?b'"), "615c3f62");
+    assert_eq!(hex("echo -n 'a\\Eb'"), "615c4562");
+    assert_eq!(hex("echo -n 'a\\M-ab'"), "615c4d2d6162");
+    assert_eq!(hex("echo -n 'a\\C-bb'"), "615c432d6262");
+    assert_eq!(hex("echo -n 'a\\101b'"), "615c31303162");
+    // \0 takes up to three octal digits after it; a non-digit after
+    // a bare \0 is consumed and ignored.
+    assert_eq!(hex("echo -n 'a\\0101Y'"), "614159");
+    assert_eq!(hex("echo -n 'a\\0x'"), "6100");
+    // \x and \u with no digits are a NUL.
+    assert_eq!(hex("echo -n 'a\\x'"), "6100");
+    assert_eq!(hex("echo -n 'a\\u'"), "6100");
+    // The escapes echo does decode still decode, and an escaped
+    // backslash before a c is not the \c cut.
+    assert_eq!(hex("echo -n 'a\\x41b'"), "614162");
+    assert_eq!(hex("echo -n 'a\\\\c'"), "615c63");
+    assert_eq!(hex("echo 'a\\cb'"), "61");
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
