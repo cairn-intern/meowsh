@@ -132,7 +132,16 @@ fn echo_of_a_million_plain_characters_completes() {
     // harness deadline fails this test on the unfixed code).
     let o = zsh("x=${(l:1000000::x:)y}; echo -n \"$x\" | wc -c; echo -n 'a\\tb' | wc -c");
     assert_eq!(o.signal, None);
-    assert_eq!(o.stdout, "1000000\n3\n", "stderr: {}", o.stderr);
+    // wc pads its counts with leading spaces on some systems (macOS),
+    // so compare the numbers, not the raw lines.
+    let counts: Vec<&str> = o.stdout.split_whitespace().collect();
+    assert_eq!(
+        counts,
+        ["1000000", "3"],
+        "stdout: {} stderr: {}",
+        o.stdout,
+        o.stderr
+    );
 }
 
 #[test]
