@@ -2653,6 +2653,12 @@ fn builtin_history() -> i32 {
             .clone();
         (lines, times)
     });
+    if lines.is_empty() {
+        // zsh: history is fc, and fc asked for an event that does
+        // not exist is an error, as the fc builtin already reports.
+        builtin_err("fc", "no such event: 1");
+        return 1;
+    }
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
         // The timestamp column is fixed width, blank where the entry's
