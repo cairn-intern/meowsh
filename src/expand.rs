@@ -5776,7 +5776,7 @@ fn ansi_c_opts(
             }
             'x' => match take_digits(&mut i, 16, 2) {
                 Some(v) => out.push(crate::shell::raw_byte_char((v & 0xff) as u8)),
-                None => out.push_str("\\x"),
+                None => out.push('\0'),
             },
             'u' | 'U' => {
                 let max = if c == 'u' { 4 } else { 8 };
@@ -5788,10 +5788,7 @@ fn ansi_c_opts(
                         let c = char::from_u32(v).unwrap_or('\u{fffd}');
                         crate::shell::push_real_char(&mut out, c);
                     }
-                    None => {
-                        out.push('\\');
-                        out.push(c);
-                    }
+                    None => out.push('\0'),
                 }
             }
             _ => {
