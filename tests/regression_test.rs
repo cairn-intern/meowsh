@@ -175,6 +175,26 @@ fn echo_decodes_its_own_escape_set_not_dollar_quote() {
 }
 
 #[test]
+fn print_and_printf_escapes_follow_their_mode() {
+    // getkeystring decoded \E in every mode and \M-/\C- in none, and
+    // kept a digitless \x or \u literal in all of them. zsh: print
+    // decodes \M-a to the byte 0xE1 and \C-b to 0x02, printf formats
+    // and %b arguments keep \M-, \C- and \E literal, and a digitless
+    // \x or \u is a NUL everywhere. Byte exact, via od.
+    let hex = |script: &str| -> String {
+        zsh(&format!("{} | od -An -tx1 | tr -d \" \\n\"", script)).stdout
+    };
+    assert_eq!(hex("print -n 'A\\M-aB'"), "41e142");
+    assert_eq!(hex("print -n 'A\\C-bB'"), "410242");
+    assert_eq!(hex("printf 'A\\EB'"), "415c4542");
+    assert_eq!(hex("printf '%b' 'A\\EB'"), "415c4542");
+    assert_eq!(hex("printf 'A\\xZB'"), "41005a42");
+    assert_eq!(hex("printf '%b' 'A\\xZB'"), "41005a42");
+    assert_eq!(hex("print -n 'A\\xZB'"), "41005a42");
+    assert_eq!(hex("printf 'A\\uZB'"), "41005a42");
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
