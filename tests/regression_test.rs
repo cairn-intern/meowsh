@@ -163,6 +163,14 @@ fn history_on_an_empty_list_errors_like_fc() {
 }
 
 #[test]
+fn histcmd_counts_history_events() {
+    // $HISTCMD was not implemented and read empty; zsh gives the
+    // current history event number, the count of history entries.
+    let o = zsh("echo $HISTCMD; print -s one; print -s two; echo $HISTCMD");
+    assert_eq!(o.stdout, "0\n2\n", "stderr: {}", o.stderr);
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);

@@ -629,6 +629,15 @@ fn dynamic_var(name: &str) -> Option<String> {
                 format!("{}.{:09}", d.as_secs(), d.subsec_nanos())
             })
         }
+        // The number of the current history event: the count of
+        // entries in the history list, numbered as fc numbers them.
+        "HISTCMD" => Some(with_shell(|s| {
+            s.history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+                .to_string()
+        })),
         "ZSH_SUBSHELL" => Some(SUBSHELL_LEVEL.load(Ordering::Relaxed).to_string()),
         "ZSH_EXEPATH" => std::env::current_exe().ok().map(path_zstr),
         "LINENO" => Some(lineno().to_string()),
@@ -663,6 +672,7 @@ pub const DYNAMIC_NAMES: &[&str] = &[
     "LINENO",
     "COLUMNS",
     "LINES",
+    "HISTCMD",
 ];
 
 /// Reseeds `$RANDOM` after `RANDOM=n`.
@@ -804,6 +814,7 @@ pub fn var_exists(name: &str) -> bool {
                 | "EGID"
                 | "USERNAME"
                 | "LINENO"
+                | "HISTCMD"
         )
         || (matches!(name, "terminfo" | "termcap")
             && crate::modules::feature_available(&format!("p:{}", name)))
