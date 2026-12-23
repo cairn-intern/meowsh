@@ -195,6 +195,20 @@ fn print_and_printf_escapes_follow_their_mode() {
 }
 
 #[test]
+fn dollar_quote_digitless_hex_escapes_are_nul() {
+    // $'\x' and $'\u' with no digits kept the literal text; zsh
+    // makes them a NUL, like the other decoders. (\0 still consumes
+    // its digits the $'...' way: $'\0xY' keeps the x.)
+    let hex = |script: &str| -> String {
+        zsh(&format!("{} | od -An -tx1 | tr -d \" \\n\"", script)).stdout
+    };
+    assert_eq!(hex("echo -n $'\\xY'"), "0059");
+    assert_eq!(hex("echo -n $'\\uY'"), "0059");
+    assert_eq!(hex("echo -n $'\\0xY'"), "007859");
+    assert_eq!(hex("echo -n $'\\x41'"), "41");
+}
+
+#[test]
 fn zsocket_rejects_a_non_numeric_fd_instead_of_using_fd_zero() {
     let o = sh("zmodload zsh/net/socket; zsocket -s garbage; echo rc=$?");
     assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
