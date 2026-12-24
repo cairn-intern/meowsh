@@ -1284,8 +1284,8 @@ pub fn var_set(name: &str, value: &str, export: bool) -> bool {
         shell_err("read-only variable: status");
         return false;
     }
-    if name == "LINENO" && with_shell(|s| s.param("LINENO").is_none()) {
-        shell_err("read-only variable: LINENO");
+    if matches!(name, "LINENO" | "HISTCMD") && with_shell(|s| s.param(name).is_none()) {
+        shell_err(&format!("read-only variable: {}", name));
         return false;
     }
     // zsh reserves the .zsh namespace for its own read-only parameters.

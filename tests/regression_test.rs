@@ -168,6 +168,28 @@ fn histcmd_counts_history_events() {
     // current history event number, the count of history entries.
     let o = zsh("echo $HISTCMD; print -s one; print -s two; echo $HISTCMD");
     assert_eq!(o.stdout, "0\n2\n", "stderr: {}", o.stderr);
+    // It is read-only, as zsh's ROVAR_INTPM declares it: the type
+    // says so, and assigning to it or unsetting it is an error.
+    let o = zsh("echo ${(t)HISTCMD}");
+    assert_eq!(
+        o.stdout, "integer-readonly-special\n",
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("HISTCMD=5; print reached");
+    assert_eq!(o.stdout, "");
+    assert!(
+        o.stderr.contains("read-only variable: HISTCMD"),
+        "stderr: {}",
+        o.stderr
+    );
+    let o = zsh("unset HISTCMD; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("read-only variable: HISTCMD"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 #[test]
