@@ -1005,6 +1005,11 @@ fn builtin_unset(words: &[String]) -> i32 {
             status = 1;
             continue;
         }
+        if a == "HISTCMD" && with_shell(|s| s.param("HISTCMD").is_none()) {
+            crate::shell::shell_err("read-only variable: HISTCMD");
+            status = 1;
+            continue;
+        }
         if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()) {
             if let Ok(n) = a.parse::<usize>() {
                 if n > 0 {
