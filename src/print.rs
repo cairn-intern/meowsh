@@ -121,6 +121,34 @@ fn push_esc(out: &mut String, c: char, how: Keys) {
     out.push(c);
 }
 
+/// Applies a pending `\M-` (set the top bit) or `\C-` (make a control
+/// character) to the last character pushed, in the order zsh's
+/// getkeystring records them: `\C-` before `\M-` applies meta first,
+/// so control clears the meta bit (and maps `?` to DEL), while `\C-`
+/// alone keeps a raw high byte's top bit.
+fn apply_meta_ctrl(out: &mut String, meta: &mut u8, ctrl: &mut bool) {
+    if *meta == 0 && !*ctrl {
+        return;
+    }
+    let ch = out.pop().unwrap_or_default();
+    let mut v = crate::shell::decode_raw_byte(ch)
+        .map(u32::from)
+        .unwrap_or(ch as u32);
+    if *meta == 2 {
+        v |= 0x80;
+        *meta = 0;
+    }
+    if *ctrl {
+        v = if v == u32::from(b'?') { 0x7f } else { v & 0x9f };
+        *ctrl = false;
+    }
+    if *meta == 1 {
+        v |= 0x80;
+        *meta = 0;
+    }
+    out.push(crate::shell::raw_byte_char((v & 0xff) as u8));
+}
+
 /// Backslash escapes as print and printf read them; `\c` stops the
 /// text and reports it.
 fn getkeystring(s: &str, how: Keys) -> (String, bool) {
@@ -128,6 +156,10 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
     let n = chars.len();
     let mut out = String::new();
     let mut i = 0;
+    // print alone decodes \M- and \C-; printf formats and %b
+    // arguments keep both literal.
+    let mut meta = 0u8;
+    let mut ctrl = false;
     let digits = |i: &mut usize, radix: u32, max: usize| -> Option<u32> {
         let start = *i;
         while *i < n && *i - start < max && chars[*i].is_digit(radix) {
@@ -143,24 +175,42 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
         if chars[i] != '\\' || i + 1 >= n {
             out.push(chars[i]);
             i += 1;
+            if how == Keys::Print {
+                apply_meta_ctrl(&mut out, &mut meta, &mut ctrl);
+            }
             continue;
         }
         let c = chars[i + 1];
         i += 2;
         match c {
+            'M' | 'C' if how == Keys::Print => {
+                if chars.get(i) == Some(&'-') {
+                    i += 1;
+                }
+                if c == 'M' {
+                    meta = 1 + u8::from(ctrl);
+                } else {
+                    ctrl = true;
+                }
+                continue;
+            }
             'n' => out.push('\n'),
             't' => out.push('\t'),
             'r' => out.push('\r'),
             'a' => out.push('\x07'),
             'b' => out.push('\x08'),
-            'e' | 'E' => out.push('\x1b'),
+            'e' => out.push('\x1b'),
+            'E' if how == Keys::Print => out.push('\x1b'),
             'f' => out.push('\x0c'),
             'v' => out.push('\x0b'),
             '\\' => out.push('\\'),
             'c' => return (out, true),
             '0' if how == Keys::PrintfArg => {
-                let v = digits(&mut i, 8, 3).unwrap_or(0);
-                out.push(crate::shell::raw_byte_char((v & 0xff) as u8));
+                // A %b argument reads \0 the echo way: the zero is
+                // skipped and the number comes from what follows
+                // it, hex after an x (see zero_escape_value).
+                let v = crate::expand::zero_escape_value(&chars, &mut i);
+                out.push(crate::shell::raw_byte_char(v));
             }
             '0'..='7' if how != Keys::PrintfArg => {
                 i -= 1;
@@ -169,23 +219,26 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
             }
             'x' => match digits(&mut i, 16, 2) {
                 Some(v) => push_esc(&mut out, crate::shell::raw_byte_char((v & 0xff) as u8), how),
-                None => out.push_str("\\x"),
+                None => out.push('\0'),
             },
-            'u' | 'U' => match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
-                Some(v) => {
-                    let c = char::from_u32(v).unwrap_or('\u{fffd}');
-                    crate::shell::push_real_char(&mut out, c);
+            'u' | 'U' => {
+                match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
+                    Some(v) => {
+                        let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                        crate::shell::push_real_char(&mut out, c);
+                    }
+                    None => out.push('\0'),
                 }
-                None => {
-                    out.push('\\');
-                    out.push(c);
-                }
-            },
+                continue;
+            }
             _ if how == Keys::Print => out.push(c),
             _ => {
                 out.push('\\');
                 out.push(c);
             }
+        }
+        if how == Keys::Print {
+            apply_meta_ctrl(&mut out, &mut meta, &mut ctrl);
         }
     }
     (out, false)
@@ -909,6 +962,25 @@ mod tests {
             getkeystring("a\\cb", Keys::PrintfArg),
             ("a".to_string(), true)
         );
+    }
+
+    #[test]
+    fn meta_ctrl_and_e_follow_the_mode() {
+        // print decodes \M- and \C- (the byte 0xE1 is held in the raw
+        // byte encoding); printf formats and %b arguments keep both
+        // literal, and keep \E literal too, where print decodes it.
+        assert_eq!(getkeystring("A\\M-aB", Keys::Print).0, "A\u{10ffe1}B");
+        assert_eq!(getkeystring("A\\C-bB", Keys::Print).0, "A\x02B");
+        assert_eq!(getkeystring("A\\M-aB", Keys::PrintfFmt).0, "A\\M-aB");
+        assert_eq!(getkeystring("A\\M-aB", Keys::PrintfArg).0, "A\\M-aB");
+        assert_eq!(getkeystring("A\\EB", Keys::Print).0, "A\x1bB");
+        assert_eq!(getkeystring("A\\EB", Keys::PrintfFmt).0, "A\\EB");
+        assert_eq!(getkeystring("A\\EB", Keys::PrintfArg).0, "A\\EB");
+        // A \x or \u with no digits is a NUL in every mode.
+        for how in [Keys::Print, Keys::PrintfFmt, Keys::PrintfArg] {
+            assert_eq!(getkeystring("A\\xZB", how).0, "A\0ZB");
+            assert_eq!(getkeystring("A\\uZB", how).0, "A\0ZB");
+        }
     }
 
     #[test]
