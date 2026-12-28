@@ -1849,3 +1849,24 @@ fn arith_error_says_invalid_character() {
         o.stderr
     );
 }
+
+#[test]
+fn script_argument_that_is_a_directory_is_an_error() {
+    // Issue #83: `meowsh -f /tmp` opened the directory, found no
+    // commands and exited 0. zsh reports `can't open input file` and
+    // exits 127.
+    let dir = TempDir::new().unwrap();
+    let o = run(&["-f", dir.path().to_str().unwrap()], "", None);
+    assert_eq!(
+        o.status,
+        Some(127),
+        "stdout: {} stderr: {}",
+        o.stdout,
+        o.stderr
+    );
+    assert!(
+        o.stderr.contains("can't open input file"),
+        "stderr: {}",
+        o.stderr
+    );
+}
