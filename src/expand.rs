@@ -4287,23 +4287,31 @@ fn nofork(body: &[char], quoted: bool) -> ExpResult<Option<Val>> {
     }
     let capture = match kind {
         Kind::Stdout => {
-            let dir = std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
-            let path = format!(
-                "{}/meowsh-nofork-{}-{}",
-                dir,
-                std::process::id(),
-                NOFORK_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            );
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&path);
-            let _ = std::fs::remove_file(&path);
-            match file {
-                Ok(f) => Some(f),
-                Err(e) => return fail(&format!("{}: {}", path, e)),
+            // The capture file comes from mkstemp under $TMPPREFIX,
+            // as the =(cmd) files do: a predictable name in a shared
+            // TMPDIR could be pre-created to break the expansion, and
+            // a permissive umask would expose the captured output.
+            let prefix = crate::shell::var_get_opt("TMPPREFIX")
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| {
+                    let dir = std::env::var("TMPDIR")
+                        .ok()
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| "/tmp".to_string());
+                    format!("{}/meowsh-nofork", dir.trim_end_matches('/'))
+                });
+            let mut buf = crate::shell::zstr_to_bytes(&format!("{}XXXXXX", prefix));
+            buf.push(0);
+            let fd = crate::sys::mkstemp(&mut buf);
+            if fd < 0 {
+                let e = std::io::Error::last_os_error();
+                return fail(&format!("{}: {}", prefix, e));
             }
+            buf.pop();
+            let path = crate::shell::bytes_to_zstr(&buf);
+            let _ = std::fs::remove_file(crate::shell::os_path(&path));
+            use std::os::fd::FromRawFd;
+            Some(unsafe { std::fs::File::from_raw_fd(fd) })
         }
         _ => None,
     };
@@ -4380,8 +4388,6 @@ fn nofork(body: &[char], quoted: bool) -> ExpResult<Option<Val>> {
     });
     Ok(Some(result))
 }
-
-static NOFORK_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 thread_local! {
     // How many `${...}` are being expanded; `<(` inside one is not
