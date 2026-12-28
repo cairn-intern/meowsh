@@ -1889,3 +1889,29 @@ fn fc_write_tightens_permissions_on_an_existing_histfile() {
     let mode = std::fs::metadata(&hist).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "HISTFILE mode after fc -W");
 }
+
+#[test]
+fn deeply_nested_assignment_and_power_chains_error_instead_of_overflowing() {
+    // Issue #77: the depth counter was only bumped in unary(), so a
+    // long `a=a=...` chain or a right-associative `**` chain recursed
+    // until the thread stack overflowed (status 134) instead of
+    // returning the nested-too-deeply error.
+    let assign = format!("echo $((a{}=1))", "=a".repeat(3_000_000));
+    let o = piped(&assign);
+    assert_eq!(o.signal, None, "assign chain crashed, status {:?}", o.status);
+    assert_eq!(o.status, Some(1), "assign chain status {:?}", o.status);
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "assign chain stderr: {}",
+        o.stderr
+    );
+    let power = format!("echo $((2{}))", "**2".repeat(2_000_000));
+    let o = piped(&power);
+    assert_eq!(o.signal, None, "power chain crashed, status {:?}", o.status);
+    assert_eq!(o.status, Some(1), "power chain status {:?}", o.status);
+    assert!(
+        o.stderr.contains("nested too deeply"),
+        "power chain stderr: {}",
+        o.stderr
+    );
+}
