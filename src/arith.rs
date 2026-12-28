@@ -627,7 +627,16 @@ fn call(name: &str, args: &[Num]) -> R {
         return call_user(&m, args.iter().map(|a| a.to_string()).collect());
     }
     let feature = format!("f:{}", name);
-    if !crate::modules::feature_available(&feature) {
+    // A function a module provides (zsh/mathfunc's, zsh/system's
+    // systell, ...) exists only while its module is loaded, as with
+    // module builtins: being merely unmanaged does not turn it on.
+    // Names no module claims keep the looser check.
+    let ready = if crate::modules::is_module_feature(&feature) {
+        crate::modules::feature_enabled(&feature)
+    } else {
+        crate::modules::feature_available(&feature)
+    };
+    if !ready {
         // Off in its module: an autoload may turn it on.
         match crate::modules::autoload_feature(&feature) {
             Some(Ok(())) => {}
@@ -955,6 +964,14 @@ impl P {
                         return Ok(Num::I(0));
                     }
                     if !user_string {
+                        // A module's string function (rand48) needs its
+                        // module loaded, like the numeric ones in call().
+                        let feature = format!("f:{}", name);
+                        let ready = crate::modules::feature_enabled(&feature)
+                            || matches!(crate::modules::autoload_feature(&feature), Some(Ok(())));
+                        if !ready {
+                            return Err(format!("{}: unknown function", name));
+                        }
                         return crate::zmathfunc::call_string(&name, &arg)
                             .unwrap_or_else(|| Err(format!("{}: unknown function", name)));
                     }
@@ -1155,6 +1172,12 @@ mod tests {
 
     #[test]
     fn floats_and_math_functions() {
+        // The named functions are zsh/mathfunc's: the module has to be
+        // loaded before they exist (issue #41).
+        assert_eq!(
+            crate::modules::builtin_zmodload(&["zmodload".into(), "zsh/mathfunc".into()]),
+            0
+        );
         assert_eq!(eval_num("1.5 * 2"), Ok(Num::F(3.0)));
         assert_eq!(eval_num("10 / 4.").map(|n| n.to_string()), Ok("2.5".into()));
         assert_eq!(eval_num("1.0").map(|n| n.to_string()), Ok("1.".into()));

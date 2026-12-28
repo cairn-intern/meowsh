@@ -1919,3 +1919,26 @@ fn deeply_nested_assignment_and_power_chains_error_instead_of_overflowing() {
         o.stderr
     );
 }
+
+#[test]
+fn mathfunc_functions_require_zmodload() {
+    // Issue #41: zsh/mathfunc's functions worked without the module
+    // being loaded. zsh reports them as unknown functions until
+    // `zmodload zsh/mathfunc`.
+    let o = sh("print $(( int(2.7) ))");
+    assert_eq!(o.status, Some(1), "stdout: {}", o.stdout);
+    assert!(
+        o.stderr.contains("unknown function: int"),
+        "stderr: {}",
+        o.stderr
+    );
+    let o = sh("print $(( sqrt(4) + abs(-1) ))");
+    assert_eq!(o.status, Some(1), "stdout: {}", o.stdout);
+    let o = sh("zmodload zsh/mathfunc; print $(( int(2.7) )) $(( sqrt(4) ))");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "2 2.\n");
+    // An autoload registered for the function still brings it in.
+    let o = sh("zmodload -af zsh/mathfunc int; print $(( int(2.7) ))");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "2\n");
+}
