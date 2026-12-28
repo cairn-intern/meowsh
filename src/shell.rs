@@ -855,10 +855,25 @@ pub fn readonly_message(name: &str) -> String {
     readonly_text(name, attrs)
 }
 
-/// Dynamic read-only specials (`LINENO`, `HISTCMD`) have no parameter
-/// of their own unless a user parameter shadows them.
+/// The dynamic specials that refuse assignment: all of them except
+/// RANDOM, SRANDOM and SECONDS, which reseed or reset when set. The
+/// EPOCH pair count only while zsh/datetime provides them; without
+/// the module they are ordinary names a script may use. A dynamic
+/// special has no parameter of its own unless a user parameter
+/// shadows it.
+fn dynamic_readonly_name(name: &str) -> bool {
+    match name {
+        "LINENO" | "HISTCMD" | "UID" | "EUID" | "GID" | "EGID" | "USERNAME" | "COLUMNS"
+        | "LINES" | "ZSH_SUBSHELL" => true,
+        "EPOCHSECONDS" | "EPOCHREALTIME" => {
+            crate::modules::feature_available(&format!("p:{}", name))
+        }
+        _ => false,
+    }
+}
+
 pub fn is_dynamic_readonly(name: &str) -> bool {
-    matches!(name, "LINENO" | "HISTCMD") && with_shell(|s| s.param(name).is_none())
+    dynamic_readonly_name(name) && with_shell(|s| s.param(name).is_none())
 }
 
 fn readonly_text(name: &str, attrs: u32) -> String {
@@ -2080,7 +2095,15 @@ pub fn assoc_keys(name: &str) -> Option<Vec<String>> {
 }
 
 fn prepare_array_mutation(shell: &mut Shell, name: &str) -> bool {
-    if matches!(name, "LINENO" | "HISTCMD") && shell.param(name).is_none() {
+    // The .zsh namespace is zsh's own, as in var_set.
+    if name.starts_with(".zsh.") {
+        shell_err(&format!("{}: can't modify read-only parameter", name));
+        return false;
+    }
+    if shell.param(name).is_none()
+        && (dynamic_readonly_name(name)
+            || (name == "status" && !matches!(shell.emulation, crate::options::Emulation::Sh)))
+    {
         readonly_error(name, 0);
         return false;
     }

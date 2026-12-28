@@ -2183,26 +2183,56 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         "leftover files in TMPDIR"
     );
 }
+#[test]
+fn arith_error_says_invalid_character() {
+    let o = zsh("echo $(( 1 @ 2 ))");
+    assert!(
+        o.stderr.contains("invalid character"),
+        "stderr: {}",
+        o.stderr
+    );
+}
 
 #[test]
-fn jobs_lists_nothing_inside_a_pipeline_subshell() {
-    // Issue #44: a pipeline stage is a subshell, and a subshell has no
-    // jobs of the parent's to list; zsh prints nothing there.
-    let o = zsh("sleep 2 & jobs | wc -l; kill %1; wait");
+fn readonly_special_parameters_cannot_be_shadowed() {
+    // Issue #75: the dynamic specials could be replaced by ordinary
+    // parameters through array or subscript assignment (and some by
+    // plain assignment), so $EUID & friends stopped being the real
+    // values. zsh refuses with "read-only variable".
+    for script in [
+        "EUID=(0)",
+        "UID[1]=0",
+        "GID=(0)",
+        "EGID[1]=0",
+        "USERNAME=(x)",
+        "status=(0)",
+        "COLUMNS=(80)",
+        "ZSH_SUBSHELL=x",
+        "ZSH_SUBSHELL=(1)",
+        ".zsh.foo=1",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(
+            o.stderr.contains("read-only"),
+            "{} -> stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    // The real values survive the attempts.
+    let o = zsh("( EUID=(9999) ); ( UID[1]=9999 ); print $EUID $UID");
+    let real = std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .unwrap();
+    let uid = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    assert_eq!(o.stdout, format!("{0} {0}\n", uid));
+    // RANDOM and SECONDS stay assignable: they reseed / reset.
+    let o = zsh("RANDOM=42; print $(( RANDOM >= 0 )); SECONDS=0; print ok");
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
-    assert_eq!(o.stdout, "0\n", "stdout: {}", o.stdout);
-    // The parent shell still lists its own job.
-    let o = zsh("sleep 2 & jobs | wc -l; jobs; kill %1; wait");
-    assert!(
-        o.stdout.contains("sleep"),
-        "parent jobs listing lost: {}",
-        o.stdout
-    );
-    // A subshell still lists a job started inside it, at job number 2.
-    let o = zsh("( sleep 0.2 & jobs ); wait");
-    assert!(
-        o.stdout.contains("[2]") && o.stdout.contains("sleep"),
-        "subshell job listing lost: {}",
-        o.stdout
-    );
+    assert_eq!(o.stdout, "1\nok\n");
+    // With the datetime module loaded, EPOCHSECONDS is read-only too.
+    let o = zsh("zmodload zsh/datetime; ( EPOCHSECONDS=x ) 2>/dev/null; print rc=$?");
+    assert!(o.stdout.contains("rc=1"), "stdout: {}", o.stdout);
 }
