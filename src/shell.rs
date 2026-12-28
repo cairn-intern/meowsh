@@ -629,6 +629,15 @@ fn dynamic_var(name: &str) -> Option<String> {
                 format!("{}.{:09}", d.as_secs(), d.subsec_nanos())
             })
         }
+        // The number of the current history event: the count of
+        // entries in the history list, numbered as fc numbers them.
+        "HISTCMD" => Some(with_shell(|s| {
+            s.history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+                .to_string()
+        })),
         "ZSH_SUBSHELL" => Some(SUBSHELL_LEVEL.load(Ordering::Relaxed).to_string()),
         "ZSH_EXEPATH" => std::env::current_exe().ok().map(path_zstr),
         "LINENO" => Some(lineno().to_string()),
@@ -663,6 +672,7 @@ pub const DYNAMIC_NAMES: &[&str] = &[
     "LINENO",
     "COLUMNS",
     "LINES",
+    "HISTCMD",
 ];
 
 /// Reseeds `$RANDOM` after `RANDOM=n`.
@@ -804,6 +814,7 @@ pub fn var_exists(name: &str) -> bool {
                 | "EGID"
                 | "USERNAME"
                 | "LINENO"
+                | "HISTCMD"
         )
         || (matches!(name, "terminfo" | "termcap")
             && crate::modules::feature_available(&format!("p:{}", name)))
@@ -840,6 +851,12 @@ pub fn var_get_if_exists(name: &str) -> Option<i64> {
 pub fn readonly_message(name: &str) -> String {
     let attrs = with_shell(|s| s.param(name).map_or(0, |p| p.attrs));
     readonly_text(name, attrs)
+}
+
+/// Dynamic read-only specials (`LINENO`, `HISTCMD`) have no parameter
+/// of their own unless a user parameter shadows them.
+pub fn is_dynamic_readonly(name: &str) -> bool {
+    matches!(name, "LINENO" | "HISTCMD") && with_shell(|s| s.param(name).is_none())
 }
 
 fn readonly_text(name: &str, attrs: u32) -> String {
@@ -1273,8 +1290,8 @@ pub fn var_set(name: &str, value: &str, export: bool) -> bool {
         shell_err("read-only variable: status");
         return false;
     }
-    if name == "LINENO" && with_shell(|s| s.param("LINENO").is_none()) {
-        shell_err("read-only variable: LINENO");
+    if is_dynamic_readonly(name) {
+        shell_err(&format!("read-only variable: {}", name));
         return false;
     }
     // zsh reserves the .zsh namespace for its own read-only parameters.
@@ -2061,6 +2078,10 @@ pub fn assoc_keys(name: &str) -> Option<Vec<String>> {
 }
 
 fn prepare_array_mutation(shell: &mut Shell, name: &str) -> bool {
+    if matches!(name, "LINENO" | "HISTCMD") && shell.param(name).is_none() {
+        readonly_error(name, 0);
+        return false;
+    }
     if let Some(attrs) = shell
         .param(name)
         .map(|p| p.attrs)

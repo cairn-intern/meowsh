@@ -946,6 +946,13 @@ fn builtin_unset(words: &[String]) -> i32 {
         if let Some((name, sub)) = a.strip_suffix(']').and_then(|x| x.split_once('[')) {
             let _swap = crate::shell::RefSwap::enter(name);
             let target = crate::shell::split_target_pub(&with_shell(|s| s.resolve_name(name)));
+            if matches!(target.as_str(), "LINENO" | "HISTCMD")
+                && with_shell(|s| s.param(&target).is_none())
+            {
+                builtin_err(&words[0], &format!("{}: invalid element for unset", target));
+                status = 1;
+                continue;
+            }
             let kind = with_shell(|s| {
                 s.param(&target)
                     .map(|p| (p.is_assoc(), p.is_array(), p.attrs & VAR_READONLY != 0))
@@ -1002,6 +1009,11 @@ fn builtin_unset(words: &[String]) -> i32 {
             && !crate::exec::sh_emulation_pub()
         {
             crate::shell::shell_err("read-only variable: ARGC");
+            status = 1;
+            continue;
+        }
+        if a == "HISTCMD" && with_shell(|s| s.param("HISTCMD").is_none()) {
+            crate::shell::shell_err("read-only variable: HISTCMD");
             status = 1;
             continue;
         }
@@ -2653,6 +2665,12 @@ fn builtin_history() -> i32 {
             .clone();
         (lines, times)
     });
+    if lines.is_empty() {
+        // zsh: history is fc, and fc asked for an event that does
+        // not exist is an error, as the fc builtin already reports.
+        builtin_err("fc", "no such event: 1");
+        return 1;
+    }
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
         // The timestamp column is fixed width, blank where the entry's

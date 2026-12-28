@@ -1203,7 +1203,8 @@ fn expand_assigns(assigns: &[Assign]) -> ExpResult<Vec<Expanded>> {
 }
 
 fn is_readonly(name: &str) -> bool {
-    with_shell(|s| s.param(name).is_some_and(|p| p.attrs & VAR_READONLY != 0))
+    crate::shell::is_dynamic_readonly(name)
+        || with_shell(|s| s.param(name).is_some_and(|p| p.attrs & VAR_READONLY != 0))
 }
 
 /// `name[sub]=value` (`sub` not yet expanded): one element or key, a
