@@ -2183,3 +2183,23 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         "leftover files in TMPDIR"
     );
 }
+        "stderr: {}",
+        o.stderr
+    );
+}
+
+#[test]
+fn jobs_lists_nothing_inside_a_pipeline_subshell() {
+    // Issue #44: a pipeline stage is a subshell, and a subshell has no
+    // jobs of the parent's to list; zsh prints nothing there.
+    let o = zsh("sleep 2 & jobs | wc -l; kill %1; wait");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "0\n", "stdout: {}", o.stdout);
+    // The parent shell still lists its own job.
+    let o = zsh("sleep 2 & jobs | wc -l; jobs; kill %1; wait");
+    assert!(
+        o.stdout.contains("sleep"),
+        "parent jobs listing lost: {}",
+        o.stdout
+    );
+}
