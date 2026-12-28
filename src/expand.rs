@@ -5827,42 +5827,41 @@ pub fn decode_escapes(s: &str) -> String {
 }
 
 /// The byte a `\0` escape stands for, read the way zsh's
-/// getkeystring reads it: the zero is skipped and the number comes
-/// from what follows it, in base 16 when that is an `x` (at most
-/// two digits; the `x` is consumed either way) and otherwise in
-/// base 8, read the way zstrtol reads a number over a window of at
-/// most three characters: blanks in the window are skipped, octal
-/// digits in it make the value, and anything else ends the number
-/// without being consumed. With no digits the byte is a NUL, and
-/// whatever ended the number is left for the caller to process as
-/// ordinary text. `i` is left just past the characters the number
-/// used.
+/// getkeystring reads it: the zero is skipped and what follows is
+/// read as zstrtol reads a number over a short window, in base 16
+/// after an `x` (from at most two following characters; the `x` is
+/// consumed either way) and otherwise in base 8 (from at most three
+/// characters). Leading spaces, tabs, newlines and an optional sign
+/// are consumed, digits in that base make the value, and anything
+/// else ends the number without being consumed. With no digits the
+/// byte is a NUL. `i` is left past the characters zstrtol consumed.
 pub fn zero_escape_value(chars: &[char], i: &mut usize) -> u8 {
     let n = chars.len();
-    if chars.get(*i) == Some(&'x') {
+    let (base, window) = if chars.get(*i) == Some(&'x') {
         *i += 1;
-        let start = *i;
-        let mut v: u32 = 0;
-        while *i < n && *i - start < 2 && chars[*i].is_ascii_hexdigit() {
-            v = v * 16 + chars[*i].to_digit(16).unwrap();
-            *i += 1;
-        }
-        return (v & 0xff) as u8;
+        (16u32, 2usize)
+    } else {
+        (8u32, 3usize)
+    };
+    let end = (*i + window).min(n);
+    while *i < end && matches!(chars[*i], ' ' | '\t' | '\n') {
+        *i += 1;
     }
-    let mut v: u32 = 0;
-    let mut scanned = 0;
-    while scanned < 3 && *i < n {
-        let c = chars[*i];
-        if matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r') {
-            *i += 1;
-            scanned += 1;
-        } else if let Some(d) = c.to_digit(8) {
-            v = v * 8 + d;
-            *i += 1;
-            scanned += 1;
-        } else {
+    let mut neg = false;
+    if *i < end && matches!(chars[*i], '-' | '+') {
+        neg = chars[*i] == '-';
+        *i += 1;
+    }
+    let mut v: i64 = 0;
+    while *i < end {
+        let Some(d) = chars[*i].to_digit(base) else {
             break;
-        }
+        };
+        v = v * i64::from(base) + i64::from(d);
+        *i += 1;
+    }
+    if neg {
+        v = -v;
     }
     (v & 0xff) as u8
 }

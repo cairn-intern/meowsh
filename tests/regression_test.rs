@@ -193,6 +193,14 @@ fn echo_decodes_its_own_escape_set_not_dollar_quote() {
     assert_eq!(hex("echo -n 'a\\08'"), "610038");
     assert_eq!(hex("echo -n 'a\\0\\nb'"), "61000a62");
     assert_eq!(hex("echo -n 'a\\0 b'"), "610062");
+    assert_eq!(hex("echo -n 'a\\0+1b'"), "610162");
+    assert_eq!(hex("echo -n 'a\\0-1b'"), "61ff62");
+    assert_eq!(hex("echo -n 'a\\0+b'"), "610062");
+    assert_eq!(hex("echo -n 'a\\0 +12b'"), "61013262");
+    assert_eq!(hex("echo -n 'a\\0x+4b'"), "610462");
+    assert_eq!(hex("echo -n 'a\\0x-4b'"), "61fc62");
+    assert_eq!(hex("echo -n 'a\\0x+b'"), "610b");
+    assert_eq!(hex("echo -n 'a\\0x  4b'"), "61003462");
     // \x and \u with no digits are a NUL.
     assert_eq!(hex("echo -n 'a\\x'"), "6100");
     assert_eq!(hex("echo -n 'a\\u'"), "6100");
@@ -225,6 +233,8 @@ fn print_and_printf_escapes_follow_their_mode() {
     // the number comes from what follows it, hex after an x.
     assert_eq!(hex("printf '%b' 'a\\0x'"), "6100");
     assert_eq!(hex("printf '%b' 'a\\0x41b'"), "614162");
+    assert_eq!(hex("printf '%b' 'a\\0+1b'"), "610162");
+    assert_eq!(hex("printf '%b' 'a\\0x-4b'"), "61fc62");
 }
 
 #[test]
