@@ -1898,7 +1898,11 @@ fn deeply_nested_assignment_and_power_chains_error_instead_of_overflowing() {
     // returning the nested-too-deeply error.
     let assign = format!("echo $((a{}=1))", "=a".repeat(3_000_000));
     let o = piped(&assign);
-    assert_eq!(o.signal, None, "assign chain crashed, status {:?}", o.status);
+    assert_eq!(
+        o.signal, None,
+        "assign chain crashed, status {:?}",
+        o.status
+    );
     assert_eq!(o.status, Some(1), "assign chain status {:?}", o.status);
     assert!(
         o.stderr.contains("nested too deeply"),
