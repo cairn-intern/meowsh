@@ -2068,3 +2068,47 @@ fn history_expansion_is_echoed_when_input_is_not_a_terminal() {
         o.stderr
     );
 }
+
+#[test]
+fn trapped_signal_during_pipe_read_runs_the_trap_and_keeps_reading() {
+    // Issue #76: a signal interrupting the byte-at-a-time read of a
+    // non-seekable stdin was treated as end of input: the pending
+    // trap never ran and the shell exited. The trap must run and
+    // reading must resume.
+    use std::io::Write as _;
+    let home = TempDir::new().unwrap();
+    let (mut writer, reader) =
+        std::os::unix::net::UnixStream::pair().expect("socketpair");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+        .env("HOME", home.path())
+        .arg("-s")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(reader)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn meowsh");
+    let pid = child.id() as i32;
+    let stdout = read_in_background(child.stdout.take().unwrap());
+    let _stderr = read_in_background(child.stderr.take().unwrap());
+    writer
+        .write_all(b"trap 'echo GOT' INT\necho READY\n")
+        .unwrap();
+    // Give the shell time to print READY and block on the next read,
+    // then interrupt that read.
+    std::thread::sleep(Duration::from_millis(700));
+    unsafe { libc::kill(pid, libc::SIGINT) };
+    std::thread::sleep(Duration::from_millis(700));
+    writer.write_all(b"echo AFTER\n").unwrap();
+    drop(writer);
+    let status = child.wait().expect("wait meowsh");
+    let out = stdout.join().expect("read stdout");
+    assert_eq!(status.code(), Some(0), "stdout: {}", out);
+    assert!(out.contains("READY"), "stdout: {}", out);
+    assert!(out.contains("GOT"), "trap did not run, stdout: {}", out);
+    assert!(out.contains("AFTER"), "shell stopped reading, stdout: {}", out);
+    assert!(
+        out.find("GOT").unwrap() < out.find("AFTER").unwrap(),
+        "stdout: {}",
+        out
+    );
+}

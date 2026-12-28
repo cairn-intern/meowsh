@@ -192,10 +192,27 @@ impl LineReader {
                 bytes.extend_from_slice(&buf[..n]);
             }
         } else {
-            while let Ok(Some(b)) = read_byte(self.fd) {
-                bytes.push(b);
-                if b == b'\n' {
-                    break;
+            loop {
+                match read_byte(self.fd) {
+                    Ok(Some(b)) => {
+                        bytes.push(b);
+                        if b == b'\n' {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) if e.raw_os_error() == Some(libc::EINTR) => {
+                        // A signal with a trap pending interrupted the
+                        // read: run the trap and resume reading instead
+                        // of mistaking the interruption for end of
+                        // input. A trap that leaves the shell stops
+                        // the read here.
+                        crate::trap::run_pending();
+                        if matches!(crate::exec::flow(), crate::types::Flow::Exit(_)) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
         }
