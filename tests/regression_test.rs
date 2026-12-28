@@ -2159,3 +2159,27 @@ fn privileged_option_sets_flag_and_skips_startup_files() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n");
     assert!(marker.exists(), "ordinary start did not source .zshenv");
 }
+
+#[test]
+fn equals_substitution_files_are_removed_when_the_command_finishes() {
+    // Issue #78: =(cmd) files were only removed when the shell
+    // exited, so a long-lived shell filled TMPDIR with them.
+    let dir = TempDir::new().unwrap();
+    let prefix = dir.path().join("eq");
+    // The file is readable while its command runs (cat prints the
+    // contents), and an assignment in a substitution still yields the
+    // path; both files are gone once their commands have finished.
+    let script = format!(
+        "TMPPREFIX={0}; cat =(echo inside); x=$(f==(echo sub); echo $f); [[ $x == {0}* ]] && echo path-ok; ls {1} | wc -l",
+        prefix.display(),
+        dir.path().display()
+    );
+    let o = zsh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "inside\npath-ok\n0\n", "stdout: {}", o.stdout);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "leftover files in TMPDIR"
+    );
+}
