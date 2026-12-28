@@ -2052,3 +2052,19 @@ fn nofork_capture_file_is_not_a_predictable_path() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn history_expansion_is_echoed_when_input_is_not_a_terminal() {
+    // Issue #45: in an interactive shell reading from a pipe, a line
+    // changed by history expansion was run without being shown; zsh
+    // writes the expanded line to stderr whether or not stdin is a
+    // terminal.
+    let o = run_mode(false, &["-i"], "print a b c\nprint !!2\n", None);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "a b c\nb\n", "stdout: {}", o.stdout);
+    assert!(
+        o.stderr.contains("print b"),
+        "expanded line not echoed, stderr: {}",
+        o.stderr
+    );
+}
