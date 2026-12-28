@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::CString;
 
-use crate::params::{Param, Value};
-use crate::shell::{array_set, builtin_err, bytes_to_zstr, var_set, with_shell, zstr_to_bytes};
+use crate::shell::{array_set, builtin_err, bytes_to_zstr, var_set, zstr_to_bytes};
 use crate::sys::out;
 
 const FIELDS: &[&str] = &[
@@ -380,27 +379,18 @@ pub fn builtin_zstat(words: &[String]) -> i32 {
         }
     }
 
+    // The result parameters go through the checked setters, so a
+    // read-only target is refused (with the error already printed)
+    // and the builtin's status says so.
     if let Some(arr) = arr_name {
-        let is_assoc = with_shell(|s| s.assoc(&arr).is_some());
-        if is_assoc {
-            let mut m = BTreeMap::new();
-            for [k, v] in collected.as_chunks::<2>().0 {
-                m.insert(k.clone(), v.clone());
-            }
-            with_shell(|s| match s.param_mut(&arr) {
-                Some(p) => {
-                    p.value = Value::Assoc(m);
-                    p.attrs &= !crate::params::UNSET;
-                }
-                None => {
-                    s.params.insert(arr, Param::with(Value::Assoc(m)));
-                }
-            });
-        } else {
-            array_set(&arr, collected);
+        if !array_set(&arr, collected) {
+            status = 1;
         }
     } else if let Some(h) = hash_name {
-        with_shell(|s| s.params.insert(h, Param::with(Value::Assoc(hash_map))));
+        let items: Vec<String> = hash_map.into_iter().flat_map(|(k, v)| [k, v]).collect();
+        if !crate::shell::assoc_declare(&h) || !array_set(&h, items) {
+            status = 1;
+        }
     } else {
         let _ = var_set("REPLY", "", false);
     }
