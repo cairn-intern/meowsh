@@ -4326,7 +4326,11 @@ pub fn run_input(mut next: impl FnMut(bool) -> InputLine, mut on_command: impl F
                         with_shell(|s| s.history.lock().map(|h| h.clone()).unwrap_or_default());
                     match crate::history::expand(&l, &hist) {
                         Ok(new) => {
-                            if new != l && crate::sys::isatty(0) {
+                            // zsh shows the expanded line on stderr
+                            // whether or not the input is a terminal:
+                            // with piped input it is the only record
+                            // of what actually ran.
+                            if new != l {
                                 let _ = crate::sys::write_fd(2, &crate::shell::zstr_to_bytes(&new));
                             }
                             l = new;
