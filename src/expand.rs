@@ -5917,7 +5917,14 @@ pub fn echo_escapes(s: &str) -> (String, bool) {
                 None => out.push('\0'),
             },
             'u' | 'U' => match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
-                Some(v) => out.push(char::from_u32(v).unwrap_or('\u{fffd}')),
+                Some(v) => {
+                    if v > 0x7f && crate::shell::is_c_locale() {
+                        crate::shell::shell_err("character not in range");
+                        return (String::new(), false);
+                    }
+                    let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                    crate::shell::push_real_char(&mut out, c);
+                }
                 None => out.push('\0'),
             },
             _ => {

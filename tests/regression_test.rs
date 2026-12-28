@@ -209,6 +209,15 @@ fn echo_decodes_its_own_escape_set_not_dollar_quote() {
     assert_eq!(hex("echo -n 'a\\x41b'"), "614162");
     assert_eq!(hex("echo -n 'a\\\\c'"), "615c63");
     assert_eq!(hex("echo 'a\\cb'"), "61");
+    // A non-ASCII character from \u is an error in the C locale, as
+    // ansi_c reports for $'...'.
+    let o = zsh("LC_ALL=C; echo -n '\\u00E9'");
+    assert_eq!(o.stdout, "", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("character not in range"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 #[test]
