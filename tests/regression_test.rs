@@ -2014,3 +2014,43 @@ fn zstat_result_parameters_respect_readonly() {
         o.stderr
     );
 }
+
+#[test]
+fn nofork_capture_file_is_not_a_predictable_path() {
+    // Issue #81: the ${ cmd } capture file was created at
+    // $TMPDIR/meowsh-nofork-<pid>-<seq> with the process umask, so
+    // anyone who could write to TMPDIR could pre-create the name and
+    // break the expansion (or find the capture while it lived). It
+    // now comes from mkstemp, like the =(cmd) files.
+    use std::io::Write as _;
+    let dir = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_meowsh"))
+        .env("HOME", home.path())
+        .env("TMPDIR", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn meowsh");
+    // Block the shell's first expansion until the predicted name for
+    // this very process exists: on the old code the create_new open
+    // then fails and the expansion errors out.
+    let predicted = dir
+        .path()
+        .join(format!("meowsh-nofork-{}-0", child.id()));
+    std::fs::write(&predicted, "planted").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"echo ${ echo hi }\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "hi\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
