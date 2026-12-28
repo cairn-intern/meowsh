@@ -335,14 +335,21 @@ pub fn write_zsh_file_timed(
     // instead of leaving its permissions to the umask.
     #[cfg(unix)]
     let mut f = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .append(append)
             .truncate(!append)
             .mode(0o600)
-            .open(crate::shell::os_path(path))?
+            .open(crate::shell::os_path(path))?;
+        // `.mode()` applies only when the file is created: a
+        // pre-existing file with loose permissions is tightened on
+        // the descriptor, as open_locked does.
+        if f.metadata()?.permissions().mode() & 0o077 != 0 {
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f
     };
     #[cfg(not(unix))]
     let mut f = std::fs::OpenOptions::new()
