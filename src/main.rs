@@ -336,12 +336,16 @@ fn real_main() {
             Err(e) => {
                 // zsh's wording, naming the shell as it was invoked.
                 let argv0 = env::args().next().unwrap_or_else(|| "meowsh".to_string());
-                if e == libc::ENOENT {
+                if e == libc::ENOENT || e == libc::EISDIR {
                     eprintln!("{}: can't open input file: {}", argv0, path);
                 } else {
                     eprintln!("{}: {}: {}", argv0, path, strerror(e));
                 }
-                exit_shell(if e == libc::ENOENT { 127 } else { 126 });
+                exit_shell(if e == libc::ENOENT || e == libc::EISDIR {
+                    127
+                } else {
+                    126
+                });
             }
         }
     } else if interactive {
@@ -374,6 +378,13 @@ fn open_script(path: &str) -> Result<i32, i32> {
     let fd = meowsh::sys::open(&c, libc::O_RDONLY | libc::O_CLOEXEC, 0);
     if fd < 0 {
         return Err(errno());
+    }
+    // A directory opens fine but holds no commands: zsh refuses it
+    // like a file it cannot open at all.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+        meowsh::sys::close(fd);
+        return Err(libc::EISDIR);
     }
     let high = meowsh::sys::dup_high(fd);
     meowsh::sys::close(fd);
