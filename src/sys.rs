@@ -570,6 +570,17 @@ pub fn getegid() -> u32 {
     unsafe { libc::getegid() }
 }
 
+/// Whether the real and effective ids differ: the mark of a setuid
+/// or setgid start, which zsh treats as a privileged shell.
+pub fn ids_differ(uid: u32, euid: u32, gid: u32, egid: u32) -> bool {
+    uid != euid || gid != egid
+}
+
+/// True when this process was started setuid or setgid.
+pub fn privileged_start() -> bool {
+    ids_differ(getuid(), geteuid(), getgid(), getegid())
+}
+
 pub fn setuid(id: u32) -> i32 {
     unsafe { libc::setuid(id) }
 }
@@ -973,6 +984,14 @@ pub fn erand48(seed: &mut [u16; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ids_differ_only_when_an_id_actually_differs() {
+        assert!(!ids_differ(1000, 1000, 1000, 1000));
+        assert!(ids_differ(1000, 0, 1000, 1000));
+        assert!(ids_differ(1000, 1000, 1000, 0));
+        assert!(!privileged_start() || ids_differ(getuid(), geteuid(), getgid(), getegid()));
+    }
 
     #[test]
     fn line_reader_leaves_rest_of_seekable_input() {

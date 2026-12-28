@@ -305,8 +305,18 @@ fn real_main() {
     }
     meowsh::trap::init_shell_signals();
 
+    // A setuid or setgid start is privileged in zsh's sense: the
+    // option goes on and no startup files are read, since they are
+    // the real user's files but would run with the effective ids.
+    let privileged_start = meowsh::sys::privileged_start();
+    if privileged_start {
+        options::set("privileged", true);
+    }
+
     if options::is_set("rcs") {
-        source_startup_files(args.login, interactive);
+        if !privileged_start {
+            source_startup_files(args.login, interactive);
+        }
     } else {
         // -f: zsh keeps no history file without its startup files, and
         // neither does meowsh.
