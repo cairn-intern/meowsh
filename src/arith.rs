@@ -720,6 +720,19 @@ impl P {
         Ok(v)
     }
 
+    // Guards one level of recursion that unary() does not see: the
+    // right-recursive calls in assign (a=a=...), ternary branches and
+    // binary's `**` chain. Without it those shapes recursed until the
+    // thread stack overflowed instead of erroring.
+    fn deepen(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_ARITH_DEPTH {
+            self.depth -= 1;
+            return Err("bad math expression: expression nested too deeply".to_string());
+        }
+        Ok(())
+    }
+
     fn assign(&mut self, skip: bool) -> R {
         if let (Some(T::Ident(name)), Some(T::Op(op))) = (
             self.toks.get(self.pos).cloned(),
@@ -743,7 +756,10 @@ impl P {
                     | "^^="
             ) {
                 self.pos += 2;
-                let rhs = self.assign(skip)?;
+                self.deepen()?;
+                let rhs = self.assign(skip);
+                self.depth -= 1;
+                let rhs = rhs?;
                 if skip {
                     return Ok(Num::I(0));
                 }
@@ -770,11 +786,17 @@ impl P {
         let v = self.lor(skip)?;
         if self.eat_op(&["?"]).is_some() {
             let c = v.truthy();
-            let a = self.comma(skip || !c)?;
+            self.deepen()?;
+            let a = self.comma(skip || !c);
+            self.depth -= 1;
+            let a = a?;
             if self.eat_op(&[":"]).is_none() {
                 return Err("bad math expression: ':' expected".to_string());
             }
-            let b = self.assign(skip || c)?;
+            self.deepen()?;
+            let b = self.assign(skip || c);
+            self.depth -= 1;
+            let b = b?;
             return Ok(if c { a } else { b });
         }
         Ok(v)
@@ -834,7 +856,12 @@ impl P {
         let mut l = self.binary(level + 1, skip)?;
         while let Some(op) = self.eat_op(levels[level]) {
             let r = if op == "**" {
-                self.binary(level, skip)?
+                // Right-associative: the self-recursion is unbounded,
+                // so it goes through the depth guard.
+                self.deepen()?;
+                let r = self.binary(level, skip);
+                self.depth -= 1;
+                r?
             } else {
                 self.binary(level + 1, skip)?
             };
