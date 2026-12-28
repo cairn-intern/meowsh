@@ -200,6 +200,11 @@ pub fn fork_process(kind: ForkKind) -> i32 {
             s.loop_depth = 0;
         });
         crate::trap::reset_in_child(matches!(kind, ForkKind::Background) && !jc);
+        // The child did not make the parent's =(cmd) files and must
+        // not remove them; its own are registered from here on.
+        if let Ok(mut f) = EQ_FILES.lock() {
+            f.clear();
+        }
         with_shell(|s| {
             s.in_subshell = true;
             s.interactive = false;
@@ -239,6 +244,7 @@ pub fn exit_child(status: i32) -> ! {
         Flow::Exit(n) => n,
         _ => status,
     };
+    remove_eq_files();
     let _ = std::io::stdout().flush();
     crate::sys::exit_now(status & 0xff)
 }
@@ -286,6 +292,26 @@ fn remove_eq_files() {
         for p in f.drain(..) {
             let _ = std::fs::remove_file(crate::shell::os_path(&p));
         }
+    }
+}
+
+// The `=(cmd)` counterpart of procsub_mark: files registered from
+// `mark` on belong to the command now running and are removed when
+// it finishes, instead of accumulating until the shell exits.
+fn eq_mark() -> usize {
+    EQ_FILES.lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+fn eq_remove_from(mark: usize) {
+    let files: Vec<String> = {
+        let mut f = EQ_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        if f.len() <= mark {
+            return;
+        }
+        f.drain(mark..).collect()
+    };
+    for p in files {
+        let _ = std::fs::remove_file(crate::shell::os_path(&p));
     }
 }
 
@@ -1797,8 +1823,10 @@ fn expand_command_words(
 
 pub fn exec_node(node: &Node) -> i32 {
     let mark = procsub_mark();
+    let eq = eq_mark();
     let st = exec_node_inner(node);
     procsub_close_from(mark);
+    eq_remove_from(eq);
     // A `break` inside `${| ... }` takes effect once the command that
     // expanded it has run.
     if let Some(f) = DEFERRED_FLOW.lock().ok().and_then(|mut d| d.take()) {
