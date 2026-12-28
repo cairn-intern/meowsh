@@ -1942,3 +1942,22 @@ fn mathfunc_functions_require_zmodload() {
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
     assert_eq!(o.stdout, "2\n");
 }
+
+#[test]
+fn options_assoc_lists_sh_and_ksh_aliases() {
+    // Issue #42: $options held only canonical names, so the sh/ksh
+    // alias spellings zsh also lists were missing from its keys.
+    // Subscript reads of $options are resolved through the option
+    // table, which masks a missing key; the key list itself is what
+    // zsh exposes, so assert on it directly.
+    let o = zsh(
+        "for a in braceexpand dotglob hashall histappend histexpand log mailwarn onecmd physical promptvars stdin trackall; do \
+         (( ${${(k)options}[(I)$a]} )) || print \"missing $a\"; done; echo done",
+    );
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "done\n", "stdout: {}", o.stdout);
+    // Values follow the aliased option, inverted for negated aliases:
+    // dotglob tracks globdots, log is histnofunctions turned around.
+    let o = zsh("setopt globdots; print $options[dotglob]; setopt histnofunctions; print $options[log]");
+    assert_eq!(o.stdout, "on\noff\n");
+}

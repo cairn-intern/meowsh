@@ -183,6 +183,14 @@ pub fn set_in(s: &mut Shell, name: &str, on: bool) {
             mirror.insert(name.to_string(), text.to_string());
         }
     }
+    // zsh's $options also lists the sh/ksh alias spellings, with the
+    // aliased option's state (inverted for the negated aliases).
+    for &(alias, target, negated) in ALIASES {
+        if target == name {
+            let atext = if on != negated { "on" } else { "off" };
+            mirror.insert(alias.to_string(), atext.to_string());
+        }
+    }
 }
 
 /// Puts back a saved option state (LOCAL_OPTIONS, `emulate cmd`),
