@@ -946,6 +946,13 @@ fn builtin_unset(words: &[String]) -> i32 {
         if let Some((name, sub)) = a.strip_suffix(']').and_then(|x| x.split_once('[')) {
             let _swap = crate::shell::RefSwap::enter(name);
             let target = crate::shell::split_target_pub(&with_shell(|s| s.resolve_name(name)));
+            if matches!(target.as_str(), "LINENO" | "HISTCMD")
+                && with_shell(|s| s.param(&target).is_none())
+            {
+                builtin_err(&words[0], &format!("{}: invalid element for unset", target));
+                status = 1;
+                continue;
+            }
             let kind = with_shell(|s| {
                 s.param(&target)
                     .map(|p| (p.is_assoc(), p.is_array(), p.attrs & VAR_READONLY != 0))

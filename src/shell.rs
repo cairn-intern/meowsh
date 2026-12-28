@@ -853,6 +853,12 @@ pub fn readonly_message(name: &str) -> String {
     readonly_text(name, attrs)
 }
 
+/// Dynamic read-only specials (`LINENO`, `HISTCMD`) have no parameter
+/// of their own unless a user parameter shadows them.
+pub fn is_dynamic_readonly(name: &str) -> bool {
+    matches!(name, "LINENO" | "HISTCMD") && with_shell(|s| s.param(name).is_none())
+}
+
 fn readonly_text(name: &str, attrs: u32) -> String {
     if attrs & PRIVATE_HIDDEN != 0 {
         format!("{}: can't modify read-only parameter", name)
@@ -1284,7 +1290,7 @@ pub fn var_set(name: &str, value: &str, export: bool) -> bool {
         shell_err("read-only variable: status");
         return false;
     }
-    if matches!(name, "LINENO" | "HISTCMD") && with_shell(|s| s.param(name).is_none()) {
+    if is_dynamic_readonly(name) {
         shell_err(&format!("read-only variable: {}", name));
         return false;
     }
@@ -2072,6 +2078,10 @@ pub fn assoc_keys(name: &str) -> Option<Vec<String>> {
 }
 
 fn prepare_array_mutation(shell: &mut Shell, name: &str) -> bool {
+    if matches!(name, "LINENO" | "HISTCMD") && shell.param(name).is_none() {
+        readonly_error(name, 0);
+        return false;
+    }
     if let Some(attrs) = shell
         .param(name)
         .map(|p| p.attrs)

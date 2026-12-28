@@ -312,6 +312,30 @@ fn histcmd_counts_history_events() {
         "stderr: {}",
         o.stderr
     );
+    // Subscript and array assignments cannot create a real parameter
+    // that shadows the special either.
+    for script in [
+        "HISTCMD[1]=5; print reached",
+        "HISTCMD[1]+=x; print reached",
+        "HISTCMD+=(x); print reached",
+        "HISTCMD=(x); print reached",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.stdout, "", "script: {}", script);
+        assert!(
+            o.stderr.contains("read-only variable: HISTCMD"),
+            "script: {} stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    let o = zsh("unset 'HISTCMD[1]'; echo rc=$?");
+    assert_eq!(o.stdout, "rc=1\n", "stderr: {}", o.stderr);
+    assert!(
+        o.stderr.contains("HISTCMD: invalid element for unset"),
+        "stderr: {}",
+        o.stderr
+    );
 }
 
 #[test]
