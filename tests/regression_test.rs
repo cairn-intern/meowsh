@@ -1870,3 +1870,22 @@ fn script_argument_that_is_a_directory_is_an_error() {
         o.stderr
     );
 }
+
+#[test]
+fn fc_write_tightens_permissions_on_an_existing_histfile() {
+    // Issue #80: write_zsh_file_timed applied 0600 only at creation, so
+    // an existing world-readable HISTFILE stayed world-readable while
+    // history (secrets included) was written into it.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let hist = dir.path().join("hist");
+    std::fs::write(&hist, "").unwrap();
+    std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let o = sh(&format!(
+        "HISTFILE={}; print -s 'token=SECRET'; fc -W",
+        hist.display()
+    ));
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    let mode = std::fs::metadata(&hist).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "HISTFILE mode after fc -W");
+}
