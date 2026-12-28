@@ -1963,3 +1963,36 @@ fn options_assoc_lists_sh_and_ksh_aliases() {
     );
     assert_eq!(o.stdout, "on\noff\n");
 }
+
+#[test]
+fn option_listing_follows_zsh_order() {
+    // Issue #43: five options sat in the wrong places in the table, so
+    // setopt/unsetopt listings diverged from zsh's order. Each pair
+    // below is adjacent in zsh's listing.
+    let o = zsh("unsetopt");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    let names: Vec<&str> = o
+        .stdout
+        .lines()
+        .map(|l| l.strip_prefix("no").unwrap_or(l))
+        .collect();
+    let adjacent = |a: &str, b: &str| {
+        names
+            .windows(2)
+            .any(|w| w[0] == a && w[1] == b)
+    };
+    for (a, b) in [
+        ("correctall", "cprecedences"),
+        ("cprecedences", "cshjunkiehistory"),
+        ("debugbeforecmd", "dvorak"),
+        ("dvorak", "emacs"),
+        ("errreturn", "evallineno"),
+        ("evallineno", "exec"),
+        ("histsavenodups", "histsubstpattern"),
+        ("histsubstpattern", "histverify"),
+        ("listtypes", "localloops"),
+        ("localloops", "localoptions"),
+    ] {
+        assert!(adjacent(a, b), "{} should be followed by {}", a, b);
+    }
+}
