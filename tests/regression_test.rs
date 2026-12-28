@@ -223,6 +223,12 @@ fn print_and_printf_escapes_follow_their_mode() {
     };
     assert_eq!(hex("print -n 'A\\M-aB'"), "41e142");
     assert_eq!(hex("print -n 'A\\C-bB'"), "410242");
+    assert_eq!(hex("print -n '\\C-\\xE9'"), "89");
+    assert_eq!(hex("print -n '\\C-\\M-?'"), "9f");
+    assert_eq!(hex("print -n '\\M-\\C-?'"), "ff");
+    assert_eq!(hex("print -n 'A\\M-\\u0061B'"), "4161c2");
+    assert_eq!(hex("print -n 'A\\C-\\u0061B'"), "416102");
+    assert_eq!(hex("print -n '\\M-\\u0061'"), "61");
     assert_eq!(hex("printf 'A\\EB'"), "415c4542");
     assert_eq!(hex("printf '%b' 'A\\EB'"), "415c4542");
     assert_eq!(hex("printf 'A\\xZB'"), "41005a42");

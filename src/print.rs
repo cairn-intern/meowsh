@@ -121,29 +121,32 @@ fn push_esc(out: &mut String, c: char, how: Keys) {
     out.push(c);
 }
 
-/// Applies a pending `\M-` (set the top bit) or `\C-` (make a
-/// control character) to the last character pushed since `mark`,
-/// the way ansi_c_opts does for `$'...'`.
-fn apply_meta_ctrl(out: &mut String, meta: &mut bool, ctrl: &mut bool, mark: usize) {
-    if (*meta || *ctrl) && out.len() > mark {
-        let ch = out.pop().unwrap_or_default();
-        let mut v = crate::shell::decode_raw_byte(ch)
-            .map(u32::from)
-            .unwrap_or(ch as u32);
-        if *ctrl {
-            v = if v == u32::from(b'?') {
-                0x7f
-            } else {
-                (v as u8).to_ascii_uppercase() as u32 & 0x1f
-            };
-        }
-        if *meta {
-            v |= 0x80;
-        }
-        out.push(crate::shell::raw_byte_char((v & 0xff) as u8));
-        *meta = false;
+/// Applies a pending `\M-` (set the top bit) or `\C-` (make a control
+/// character) to the last character pushed, in the order zsh's
+/// getkeystring records them: `\C-` before `\M-` applies meta first,
+/// so control clears the meta bit (and maps `?` to DEL), while `\C-`
+/// alone keeps a raw high byte's top bit.
+fn apply_meta_ctrl(out: &mut String, meta: &mut u8, ctrl: &mut bool) {
+    if *meta == 0 && !*ctrl {
+        return;
+    }
+    let ch = out.pop().unwrap_or_default();
+    let mut v = crate::shell::decode_raw_byte(ch)
+        .map(u32::from)
+        .unwrap_or(ch as u32);
+    if *meta == 2 {
+        v |= 0x80;
+        *meta = 0;
+    }
+    if *ctrl {
+        v = if v == u32::from(b'?') { 0x7f } else { v & 0x9f };
         *ctrl = false;
     }
+    if *meta == 1 {
+        v |= 0x80;
+        *meta = 0;
+    }
+    out.push(crate::shell::raw_byte_char((v & 0xff) as u8));
 }
 
 /// Backslash escapes as print and printf read them; `\c` stops the
@@ -155,8 +158,8 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
     let mut i = 0;
     // print alone decodes \M- and \C-; printf formats and %b
     // arguments keep both literal.
-    let (mut meta, mut ctrl) = (false, false);
-    let mut mark = 0usize;
+    let mut meta = 0u8;
+    let mut ctrl = false;
     let digits = |i: &mut usize, radix: u32, max: usize| -> Option<u32> {
         let start = *i;
         while *i < n && *i - start < max && chars[*i].is_digit(radix) {
@@ -169,13 +172,12 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
         })
     };
     while i < n {
-        if how == Keys::Print {
-            apply_meta_ctrl(&mut out, &mut meta, &mut ctrl, mark);
-            mark = out.len();
-        }
         if chars[i] != '\\' || i + 1 >= n {
             out.push(chars[i]);
             i += 1;
+            if how == Keys::Print {
+                apply_meta_ctrl(&mut out, &mut meta, &mut ctrl);
+            }
             continue;
         }
         let c = chars[i + 1];
@@ -186,10 +188,11 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
                     i += 1;
                 }
                 if c == 'M' {
-                    meta = true;
+                    meta = 1 + u8::from(ctrl);
                 } else {
                     ctrl = true;
                 }
+                continue;
             }
             'n' => out.push('\n'),
             't' => out.push('\t'),
@@ -218,22 +221,25 @@ fn getkeystring(s: &str, how: Keys) -> (String, bool) {
                 Some(v) => push_esc(&mut out, crate::shell::raw_byte_char((v & 0xff) as u8), how),
                 None => out.push('\0'),
             },
-            'u' | 'U' => match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
-                Some(v) => {
-                    let c = char::from_u32(v).unwrap_or('\u{fffd}');
-                    crate::shell::push_real_char(&mut out, c);
+            'u' | 'U' => {
+                match digits(&mut i, 16, if c == 'u' { 4 } else { 8 }) {
+                    Some(v) => {
+                        let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                        crate::shell::push_real_char(&mut out, c);
+                    }
+                    None => out.push('\0'),
                 }
-                None => out.push('\0'),
-            },
+                continue;
+            }
             _ if how == Keys::Print => out.push(c),
             _ => {
                 out.push('\\');
                 out.push(c);
             }
         }
-    }
-    if how == Keys::Print {
-        apply_meta_ctrl(&mut out, &mut meta, &mut ctrl, mark);
+        if how == Keys::Print {
+            apply_meta_ctrl(&mut out, &mut meta, &mut ctrl);
+        }
     }
     (out, false)
 }
