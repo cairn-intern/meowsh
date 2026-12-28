@@ -1992,3 +1992,25 @@ fn option_listing_follows_zsh_order() {
         assert!(adjacent(a, b), "{} should be followed by {}", a, b);
     }
 }
+
+#[test]
+fn zstat_result_parameters_respect_readonly() {
+    // Issue #82: zstat -H wrote its result hash straight into the
+    // parameter table, replacing a read-only parameter, and zstat -A
+    // printed the read-only error but still returned status 0.
+    let o = zsh("zmodload zsh/stat; typeset -r h=keep; zstat -H h /tmp; echo rc=$?; print $h");
+    assert!(
+        o.stdout.contains("rc=1"),
+        "stdout: {} stderr: {}",
+        o.stdout,
+        o.stderr
+    );
+    assert!(o.stdout.ends_with("keep\n"), "stdout: {}", o.stdout);
+    let o = zsh("zmodload zsh/stat; typeset -r x=keep; zstat -A x /tmp; echo rc=$?");
+    assert!(
+        o.stdout.contains("rc=1"),
+        "stdout: {} stderr: {}",
+        o.stdout,
+        o.stderr
+    );
+}
