@@ -668,12 +668,6 @@ fn zsh_mode() -> bool {
 }
 
 pub fn builtin_jobs(args: &[String]) -> i32 {
-    // A subshell (a pipeline stage, `( )`, a substitution) has no job
-    // table of its own and does not list the parent's jobs: zsh's
-    // subshell job list is empty, so `jobs` there prints nothing.
-    if crate::shell::with_shell(|s| s.in_subshell) {
-        return 0;
-    }
     if zsh_mode() {
         let mut flags = String::new();
         for a in args.iter().filter(|a| a.starts_with('-')) {

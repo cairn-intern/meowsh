@@ -209,11 +209,15 @@ pub fn fork_process(kind: ForkKind) -> i32 {
             s.in_subshell = true;
             s.interactive = false;
             s.job_control = false;
-            // The parent's jobs stay visible to `jobs` and $jobstates.
+            // A subshell's job table starts empty. Only a shell with
+            // job control keeps the parent's jobs visible for listing
+            // and $jobstates; a non-interactive subshell sees none.
             let old = std::mem::take(&mut *s.jobs.lock().unwrap_or_else(|e| e.into_inner()));
-            if !old.is_empty() {
-                if let Ok(mut o) = crate::jobs::OLD_JOBS.lock() {
+            if let Ok(mut o) = crate::jobs::OLD_JOBS.lock() {
+                if jc {
                     *o = old;
+                } else {
+                    o.clear();
                 }
             }
         });
