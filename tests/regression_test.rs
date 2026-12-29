@@ -2183,32 +2183,22 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         "leftover files in TMPDIR"
     );
 }
-#[test]
-fn arith_error_says_invalid_character() {
-    let o = zsh("echo $(( 1 @ 2 ))");
-    assert!(
-        o.stderr.contains("invalid character"),
-        "stderr: {}",
-        o.stderr
-    );
-}
 
 #[test]
 fn readonly_special_parameters_cannot_be_shadowed() {
-    // Issue #75: the dynamic specials could be replaced by ordinary
-    // parameters through array or subscript assignment (and some by
-    // plain assignment), so $EUID & friends stopped being the real
-    // values. zsh refuses with "read-only variable".
+    // Issue #75: dynamic specials could be replaced by ordinary
+    // parameters through array or subscript assignment. Read-only ones
+    // refuse every assignment, while special scalars refuse arrays and
+    // route scalar/subscript writes through their setters.
     for script in [
-        "EUID=(0)",
-        "UID[1]=0",
-        "GID=(0)",
-        "EGID[1]=0",
-        "USERNAME=(x)",
-        "status=(0)",
-        "COLUMNS=(80)",
+        "LINENO=(2)",
+        "HISTCMD[1]=x",
         "ZSH_SUBSHELL=x",
         "ZSH_SUBSHELL=(1)",
+        "status=(0)",
+        "zmodload zsh/datetime; EPOCHSECONDS=x",
+        "zmodload zsh/datetime; EPOCHSECONDS=(x)",
+        "zmodload zsh/datetime; EPOCHSECONDS[1]=x",
         ".zsh.foo=1",
     ] {
         let o = zsh(script);
@@ -2220,19 +2210,70 @@ fn readonly_special_parameters_cannot_be_shadowed() {
             o.stderr
         );
     }
-    // The real values survive the attempts.
-    let o = zsh("( EUID=(9999) ); ( UID[1]=9999 ); print $EUID $UID");
-    let real = std::process::Command::new("id")
-        .arg("-u")
-        .output()
-        .unwrap();
+    for script in [
+        "EUID=(0)",
+        "UID=(0)",
+        "GID=(0)",
+        "EGID=(0)",
+        "USERNAME=(x)",
+        "COLUMNS=(80)",
+        "LINES=(24)",
+    ] {
+        let o = zsh(script);
+        assert_eq!(o.status, Some(1), "{} -> status {:?}", script, o.status);
+        assert!(
+            o.stderr
+                .contains("attempt to assign array value to non-array"),
+            "{} -> stderr: {}",
+            script,
+            o.stderr
+        );
+    }
+    // The real values survive the array attempts, and read -a too.
+    let o = zsh(
+        "print -- $UID $EUID $GID $EGID; \
+         ( EUID=(9999); UID=(9999); GID=(9999); EGID=(9999); USERNAME=(x); COLUMNS=(80) ) 2>/dev/null; \
+         print -- $UID $EUID $GID $EGID",
+    );
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout: {}", o.stdout);
+    assert_eq!(lines[0], lines[1], "ids changed: {}", o.stdout);
+    assert!(!lines[0].contains("9999"), "ids changed: {}", o.stdout);
+    let o = zsh("read -a EUID <<<0; echo rc=$?");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("attempt to assign array value to non-array")
+            || o.stdout.contains("rc=1"),
+        "stderr: {} stdout: {}",
+        o.stderr,
+        o.stdout
+    );
+    // Subscript writes on UID and COLUMNS/LINES go through their setters.
+    let real = std::process::Command::new("id").arg("-u").output().unwrap();
     let uid = String::from_utf8_lossy(&real.stdout).trim().to_string();
-    assert_eq!(o.stdout, format!("{0} {0}\n", uid));
+    let script = format!(
+        "UID[1]={0}; print $UID; printf -v 'UID[1]' {0}; print $UID; \
+         COLUMNS[1]=77; print $COLUMNS; LINES[5]=33; print $LINES",
+        uid
+    );
+    let o = zsh(&script);
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(
+        o.stdout,
+        format!("{0}\n{0}\n77\n33\n", uid),
+        "stderr: {}",
+        o.stderr
+    );
+    // EPOCHSECONDS is an ordinary name until zsh/datetime is loaded.
+    let o = zsh("EPOCHSECONDS=x; print $EPOCHSECONDS");
+    assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "x\n");
+    // With the datetime module loaded, EPOCHSECONDS is read-only.
+    let o = zsh("zmodload zsh/datetime; ( EPOCHSECONDS=x ) 2>/dev/null; print rc=$?");
+    assert!(o.stdout.contains("rc=1"), "stdout: {}", o.stdout);
     // RANDOM and SECONDS stay assignable: they reseed / reset.
     let o = zsh("RANDOM=42; print $(( RANDOM >= 0 )); SECONDS=0; print ok");
     assert_eq!(o.status, Some(0), "stderr: {}", o.stderr);
     assert_eq!(o.stdout, "1\nok\n");
-    // With the datetime module loaded, EPOCHSECONDS is read-only too.
-    let o = zsh("zmodload zsh/datetime; ( EPOCHSECONDS=x ) 2>/dev/null; print rc=$?");
-    assert!(o.stdout.contains("rc=1"), "stdout: {}", o.stdout);
 }

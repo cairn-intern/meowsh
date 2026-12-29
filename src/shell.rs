@@ -855,21 +855,24 @@ pub fn readonly_message(name: &str) -> String {
     readonly_text(name, attrs)
 }
 
-/// The dynamic specials that refuse assignment: all of them except
-/// RANDOM, SRANDOM and SECONDS, which reseed or reset when set. The
-/// EPOCH pair count only while zsh/datetime provides them; without
-/// the module they are ordinary names a script may use. A dynamic
-/// special has no parameter of its own unless a user parameter
-/// shadows it.
+/// Dynamic specials that refuse assignment outright. UID/EUID/GID/
+/// EGID/USERNAME and COLUMNS/LINES are ordinary scalars with setters
+/// (or integer specials), so only array assignment is refused for
+/// them. The EPOCH pair and SRANDOM are read-only only while their
+/// module is loaded; before that they are ordinary names.
 fn dynamic_readonly_name(name: &str) -> bool {
     match name {
-        "LINENO" | "HISTCMD" | "UID" | "EUID" | "GID" | "EGID" | "USERNAME" | "COLUMNS"
-        | "LINES" | "ZSH_SUBSHELL" => true,
-        "EPOCHSECONDS" | "EPOCHREALTIME" => {
-            crate::modules::feature_available(&format!("p:{}", name))
+        "LINENO" | "HISTCMD" | "ZSH_SUBSHELL" => true,
+        "EPOCHSECONDS" | "EPOCHREALTIME" | "SRANDOM" => {
+            crate::modules::feature_enabled(&format!("p:{}", name))
         }
         _ => false,
     }
+}
+
+/// Special scalars zsh refuses to turn into arrays.
+fn scalar_special_name(name: &str) -> bool {
+    ID_NAMES.contains(&name) || matches!(name, "COLUMNS" | "LINES")
 }
 
 pub fn is_dynamic_readonly(name: &str) -> bool {
@@ -1846,6 +1849,16 @@ pub fn array_set_subscript(name: &str, subscript: &str, value: String, append: b
     let _swap = crate::shell::RefSwap::enter(name);
     let resolved = split_target(&resolve_ref(name)).0;
     let name = resolved.as_str();
+    // A subscript on a special scalar (UID[1]=0, COLUMNS[1]=77) sets
+    // the scalar through its setter, as zsh does.
+    if with_shell(|s| s.param(name).is_none()) {
+        if ID_NAMES.contains(&name) {
+            return change_id(name, &value);
+        }
+        if matches!(name, "COLUMNS" | "LINES") {
+            return var_set(name, &value, false);
+        }
+    }
     let mut shell = SHELL.shell.lock().unwrap();
     if !prepare_array_mutation(&mut shell, name) {
         return false;
@@ -2105,6 +2118,13 @@ fn prepare_array_mutation(shell: &mut Shell, name: &str) -> bool {
             || (name == "status" && !matches!(shell.emulation, crate::options::Emulation::Sh)))
     {
         readonly_error(name, 0);
+        return false;
+    }
+    if scalar_special_name(name) {
+        shell_err(&format!(
+            "{}: attempt to assign array value to non-array",
+            name
+        ));
         return false;
     }
     if let Some(attrs) = shell
