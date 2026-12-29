@@ -2183,10 +2183,6 @@ fn equals_substitution_files_are_removed_when_the_command_finishes() {
         "leftover files in TMPDIR"
     );
 }
-        "stderr: {}",
-        o.stderr
-    );
-}
 
 #[test]
 fn jobs_lists_nothing_inside_a_pipeline_subshell() {
@@ -2200,6 +2196,13 @@ fn jobs_lists_nothing_inside_a_pipeline_subshell() {
     assert!(
         o.stdout.contains("sleep"),
         "parent jobs listing lost: {}",
+        o.stdout
+    );
+    // A subshell still lists a job started inside it, at job number 2.
+    let o = zsh("( sleep 0.2 & jobs ); wait");
+    assert!(
+        o.stdout.contains("[2]") && o.stdout.contains("sleep"),
+        "subshell job listing lost: {}",
         o.stdout
     );
 }
