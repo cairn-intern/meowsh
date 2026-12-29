@@ -4637,8 +4637,8 @@ fn builtin_setopt(words: &[String], value: bool) -> i32 {
                     if let Some(c) = crate::options::refused(o, on) {
                         builtin_err(name, &format!("can't change option: {}", c));
                         status = 1;
-                    } else if !crate::options::set(o, on) {
-                        builtin_err(name, &format!("no such option: {}", o));
+                    } else if let Err(e) = crate::options::set_checked(o, on) {
+                        builtin_err(name, &e);
                         status = 1;
                     }
                 }
@@ -4657,8 +4657,9 @@ fn builtin_setopt(words: &[String], value: bool) -> i32 {
                         if let Some(c) = crate::options::refused(o, state) {
                             builtin_err(name, &format!("can't change option: {}", c));
                             status = 1;
-                        } else {
-                            crate::options::set(o, state);
+                        } else if let Err(e) = crate::options::set_checked(o, state) {
+                            builtin_err(name, &e);
+                            status = 1;
                         }
                     }
                     None => {
@@ -4670,8 +4671,8 @@ fn builtin_setopt(words: &[String], value: bool) -> i32 {
         } else if let Some(c) = crate::options::refused(arg, value) {
             builtin_err(name, &format!("can't change option: {}", c));
             status = 1;
-        } else if !crate::options::set(arg, value) {
-            builtin_err(name, &format!("no such option: {}", arg));
+        } else if let Err(e) = crate::options::set_checked(arg, value) {
+            builtin_err(name, &e);
             status = 1;
         }
         i += 1;

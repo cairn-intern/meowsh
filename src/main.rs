@@ -203,6 +203,7 @@ fn real_main() {
     };
     with_shell(|s| {
         options::init(s, emu);
+        options::set_in(s, "privileged", meowsh::sys::privileged_start());
         meowsh::shell::startup_defaults(s, emu == Emulation::Zsh);
         if matches!(emu, Emulation::Sh | Emulation::Ksh) {
             s.drop_default_ties();
@@ -305,16 +306,20 @@ fn real_main() {
     }
     meowsh::trap::init_shell_signals();
 
-    // A setuid or setgid start is privileged in zsh's sense: the
-    // option goes on and no startup files are read, since they are
-    // the real user's files but would run with the effective ids.
-    let privileged_start = meowsh::sys::privileged_start();
-    if privileged_start {
-        options::set("privileged", true);
+    // +p on a privileged start drops privileges now, as unsetopt does.
+    if meowsh::sys::privileged_start() && !options::is_set("privileged") {
+        if let Err(e) = meowsh::sys::drop_privileges() {
+            eprintln!("unsetopt: {}", e);
+            std::process::exit(1);
+        }
     }
 
     if options::is_set("rcs") {
-        if !privileged_start {
+        // A privileged shell reads no user startup files: they belong
+        // to the real user but would run with the effective ids.
+        if options::is_set("privileged") {
+            with_shell(|s| s.history_file.clear());
+        } else {
             source_startup_files(args.login, interactive);
         }
     } else {

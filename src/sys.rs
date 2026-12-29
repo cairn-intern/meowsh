@@ -581,6 +581,90 @@ pub fn privileged_start() -> bool {
     ids_differ(getuid(), geteuid(), getgid(), getegid())
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+unsafe fn setresgid_all(gid: u32) -> i32 {
+    libc::setresgid(gid, gid, gid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+unsafe fn setresuid_all(uid: u32) -> i32 {
+    libc::setresuid(uid, uid, uid)
+}
+
+// zsh's fallback when setresgid()/setresuid() are unavailable (macOS).
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+unsafe fn setresgid_all(gid: u32) -> i32 {
+    libc::setregid(gid, gid)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+unsafe fn setresuid_all(uid: u32) -> i32 {
+    libc::setreuid(uid, uid)
+}
+
+fn id_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// Drops the privileged effective and saved ids to the real ones, as zsh
+/// does when PRIVILEGED is unset. Errors are zsh's messages.
+pub fn drop_privileges() -> Result<(), String> {
+    let uid = getuid();
+    let gid = getgid();
+    let orig_euid = geteuid();
+    let orig_egid = getegid();
+    let mut failed: Option<String> = None;
+    if unsafe { setresgid_all(gid) } != 0 {
+        return Err(format!(
+            "PRIVILEGED: can't drop privileges; failed to change group ID: {}",
+            strerror(id_errno())
+        ));
+    }
+    if orig_euid == 0 {
+        match getpwuid(uid).and_then(|pw| pw.name) {
+            Some(name) => match CString::new(name) {
+                Ok(cname) => {
+                    if initgroups(&cname, gid) != 0 {
+                        return Err(format!(
+                            "can't drop privileges; failed to set supplementary group list: {}",
+                            strerror(id_errno())
+                        ));
+                    }
+                }
+                Err(_) => failed = Some("can't drop privileges; invalid user name".to_string()),
+            },
+            None => {
+                failed = Some(format!(
+                    "can't drop privileges; failed to get user information for uid {}: {}",
+                    uid,
+                    strerror(id_errno())
+                ));
+            }
+        }
+    } else if uid != 0 && (orig_euid != uid || orig_egid != getegid()) {
+        failed = Some(format!(
+            "PRIVILEGED: supplementary group list not changed due to lack of permissions: EUID={}",
+            orig_euid
+        ));
+    }
+    if unsafe { setresuid_all(uid) } != 0 {
+        return Err(format!(
+            "PRIVILEGED: can't drop privileges; failed to change user ID: {}",
+            strerror(id_errno())
+        ));
+    }
+    if uid != 0 && orig_egid != getegid() && (setgid(orig_egid) != -1 || setegid(orig_egid) != -1) {
+        return Err("PRIVILEGED: can't drop privileges; was able to restore the egid".to_string());
+    }
+    if uid != 0 && orig_euid != geteuid() && (setuid(orig_euid) != -1 || seteuid(orig_euid) != -1) {
+        return Err("PRIVILEGED: can't drop privileges; was able to restore the euid".to_string());
+    }
+    match failed {
+        Some(m) => Err(m),
+        None => Ok(()),
+    }
+}
+
 pub fn setuid(id: u32) -> i32 {
     unsafe { libc::setuid(id) }
 }
@@ -984,6 +1068,16 @@ pub fn erand48(seed: &mut [u16; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_privileges_is_a_no_op_for_an_unprivileged_shell() {
+        let before = (getuid(), geteuid(), getgid(), getegid());
+        if ids_differ(before.0, before.1, before.2, before.3) {
+            return;
+        }
+        assert!(drop_privileges().is_ok());
+        assert_eq!(before, (getuid(), geteuid(), getgid(), getegid()));
+    }
 
     #[test]
     fn ids_differ_only_when_an_id_actually_differs() {

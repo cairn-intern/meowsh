@@ -278,13 +278,21 @@ pub fn refused(name: &str, on: bool) -> Option<&'static str> {
 }
 
 pub fn set(name: &str, on: bool) -> bool {
-    match resolve(name) {
-        Some((c, v)) => {
-            crate::shell::with_shell(|s| set_in(s, c, if on { v } else { !v }));
-            true
-        }
-        None => false,
+    set_checked(name, on).is_ok()
+}
+
+/// Sets an option like `set`, returning zsh's error message when it
+/// cannot: no such option, or PRIVILEGED refusing to drop privileges.
+pub fn set_checked(name: &str, on: bool) -> Result<(), String> {
+    let Some((c, v)) = resolve(name) else {
+        return Err(format!("no such option: {}", name));
+    };
+    let value = if on { v } else { !v };
+    if c == "privileged" && !value {
+        crate::sys::drop_privileges()?;
     }
+    crate::shell::with_shell(|s| set_in(s, c, value));
+    Ok(())
 }
 
 /// Puts options into the state of emulation `emu`. With `all`, every

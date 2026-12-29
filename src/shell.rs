@@ -68,6 +68,8 @@ pub fn shell_init() {
             };
             if ID_NAMES.contains(&key) {
                 ids.push((key.to_string(), bytes_to_zstr(value.as_bytes())));
+            } else if key == "PS4" && crate::sys::privileged_start() {
+                // zsh's only parameter marked no-import for setuid starts.
             } else if crate::lexer::is_valid_name(key) {
                 let mut p = Param::scalar(bytes_to_zstr(value.as_bytes()));
                 p.attrs = EXPORT;
