@@ -2036,9 +2036,7 @@ fn nofork_capture_file_is_not_a_predictable_path() {
     // Block the shell's first expansion until the predicted name for
     // this very process exists: on the old code the create_new open
     // then fails and the expansion errors out.
-    let predicted = dir
-        .path()
-        .join(format!("meowsh-nofork-{}-0", child.id()));
+    let predicted = dir.path().join(format!("meowsh-nofork-{}-0", child.id()));
     std::fs::write(&predicted, "planted").unwrap();
     child
         .stdin
