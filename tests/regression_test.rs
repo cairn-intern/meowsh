@@ -1976,11 +1976,7 @@ fn option_listing_follows_zsh_order() {
         .lines()
         .map(|l| l.strip_prefix("no").unwrap_or(l))
         .collect();
-    let adjacent = |a: &str, b: &str| {
-        names
-            .windows(2)
-            .any(|w| w[0] == a && w[1] == b)
-    };
+    let adjacent = |a: &str, b: &str| names.windows(2).any(|w| w[0] == a && w[1] == b);
     for (a, b) in [
         ("correctall", "cprecedences"),
         ("cprecedences", "cshjunkiehistory"),
