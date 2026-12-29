@@ -2132,3 +2132,30 @@ fn trapped_signal_during_pipe_read_runs_the_trap_and_keeps_reading() {
         out
     );
 }
+
+#[test]
+fn privileged_option_sets_flag_and_skips_startup_files() {
+    let home = TempDir::new().unwrap();
+    let marker = home.path().join("ran");
+    std::fs::write(
+        home.path().join(".zshenv"),
+        format!("builtin print ran > {}\n", marker.display()),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_meowsh"))
+            .env("HOME", home.path())
+            .env_remove("ZDOTDIR")
+            .args(args)
+            .output()
+            .expect("run meowsh")
+    };
+    // -p sets PRIVILEGED; a privileged shell reads no user startup file.
+    let o = run(&["-p", "-c", "[[ -o privileged ]] && echo on"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "on\n");
+    assert!(!marker.exists(), "-p sourced .zshenv");
+    // An ordinary start still sources it.
+    let o = run(&["-c", "echo ok"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n");
+    assert!(marker.exists(), "ordinary start did not source .zshenv");
+}
