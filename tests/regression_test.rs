@@ -1958,6 +1958,8 @@ fn options_assoc_lists_sh_and_ksh_aliases() {
     assert_eq!(o.stdout, "done\n", "stdout: {}", o.stdout);
     // Values follow the aliased option, inverted for negated aliases:
     // dotglob tracks globdots, log is histnofunctions turned around.
-    let o = zsh("setopt globdots; print $options[dotglob]; setopt histnofunctions; print $options[log]");
+    let o = zsh(
+        "setopt globdots; print $options[dotglob]; setopt histnofunctions; print $options[log]",
+    );
     assert_eq!(o.stdout, "on\noff\n");
 }
