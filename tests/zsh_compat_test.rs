@@ -88,7 +88,8 @@ fn arithmetic_command_and_c_style_for() {
 
 #[test]
 fn float_arithmetic_and_math_functions() {
-    let (_, out, _) = sh("echo $((1.5 * 2)) $((10 / 4.)) $((7 / 2)); \
+    let (_, out, _) = sh("zmodload zsh/mathfunc zsh/datetime; \
+         echo $((1.5 * 2)) $((10 / 4.)) $((7 / 2)); \
          t=$(( int(rint(EPOCHREALTIME * 1000)) )); [ ${#t} -ge 13 ] && echo ms");
     assert_eq!(out, "3. 2.5 3\nms\n");
 }
